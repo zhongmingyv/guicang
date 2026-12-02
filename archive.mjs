@@ -1,0 +1,391 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createSchedule } from './schedule.mjs';
+import { createHistory, normalizeItemId, sourceKey } from './archive-history.mjs';
+import { mergeMp4 } from './media-tools.mjs';
+
+export const archivePort = 17483;
+const limits = new Map([
+  ['image/jpeg', ['jpg', 25]], ['image/png', ['png', 25]],
+  ['image/webp', ['webp', 25]], ['image/gif', ['gif', 25]], ['image/avif', ['avif', 25]],
+  ['video/mp4', ['mp4', 160]], ['video/webm', ['webm', 160]],
+  ['audio/mpeg', ['mp3', 80]], ['audio/ogg', ['ogg', 80]], ['audio/wav', ['wav', 80]],
+  ['application/pdf', ['pdf', 80]]
+]);
+const archiveId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
+const assetLimit = 30;
+
+export function extensionId(manifestPath) {
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  return crypto.createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex')
+    .slice(0, 32).replace(/[0-9a-f]/g, digit => String.fromCharCode(97 + parseInt(digit, 16)));
+}
+
+function childFolder(parent, name) {
+  const directory = path.join(parent, name);
+  try { fs.mkdirSync(directory); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  if (!fs.lstatSync(directory).isDirectory()) throw new Error('归档目录必须是笔记库中的普通文件夹。');
+  return directory;
+}
+
+function selectedVault(settingsFile) {
+  let selected;
+  try { selected = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).Vault; } catch { /* display the normal setup hint */ }
+  if (typeof selected !== 'string' || !path.isAbsolute(selected))
+    throw new Error('请先在桌面工具里选择 Obsidian 笔记库。');
+  let vault;
+  try { vault = fs.realpathSync(selected); } catch { throw new Error('找不到已选笔记库，请在桌面工具中重新选择。'); }
+  let vaultId;
+  try {
+    const indexFile = path.join(process.env.APPDATA ?? '', 'obsidian', 'obsidian.json');
+    const index = JSON.parse(fs.readFileSync(indexFile, 'utf8').replace(/^\uFEFF/, ''));
+    vaultId = Object.entries(index.vaults ?? {}).find(([, entry]) => {
+      try { return fs.realpathSync(entry.path).toLowerCase() === vault.toLowerCase(); } catch { return false; }
+    })?.[0];
+  } catch { /* Obsidian has not registered a vault */ }
+  if (!vaultId) throw new Error('请先在 Obsidian 中打开此目录作为笔记库。');
+  return { id: vaultId, root: vault };
+}
+
+async function readJson(request) {
+  const chunks = [];
+  let size = 0;
+  if (Number(request.headers['content-length']) > 1024 * 1024) throw new Error('笔记正文过大。');
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > 1024 * 1024) throw new Error('笔记正文过大。');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+function archiveRoot(vault, plugin, create = false) {
+  if (plugin.key === 'xhs') {
+    if (path.basename(vault) === '小红书') return vault;
+    return create ? childFolder(vault, '小红书') : path.join(vault, '小红书');
+  }
+  if (!create) return path.join(vault, '收藏大师', plugin.name);
+  return childFolder(childFolder(vault, '收藏大师'), plugin.name);
+}
+
+export function validSourceName(name) {
+  return typeof name === 'string' && name.trim() === name && name.length > 0 && name.length <= 32 &&
+    !/[<>:"/\\|?*\u0000-\u001f]|[. ]$/.test(name) &&
+    !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(name);
+}
+
+function readExternalClients(file, builtin) {
+  let records;
+  try { records = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
+  catch { return []; }
+  if (!Array.isArray(records)) return [];
+  const ids = new Set(builtin.keys());
+  const names = new Set([...builtin.values()].map(plugin => plugin.name.toLowerCase()));
+  return records.filter(record => {
+    if (!record || !/^[a-p]{32}$/.test(record.id) || !validSourceName(record.name) || ids.has(record.id) ||
+        names.has(record.name.toLowerCase())) return false;
+    ids.add(record.id);
+    names.add(record.name.toLowerCase());
+    return true;
+  });
+}
+
+function metadata(value, plugin) {
+  if (typeof value?.id !== 'string' || !archiveId.test(value.id)) throw new Error('请提供稳定的笔记编号。');
+  let source = '';
+  if (typeof value.source === 'string' && value.source.length <= 2000) {
+    try {
+      const url = new URL(value.source);
+      if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) source = url.href;
+    } catch { /* source links are optional */ }
+  }
+  if (plugin.key === 'xhs' && /^[a-f0-9]{24}$/i.test(value.id))
+    source = 'https://www.xiaohongshu.com/explore/' + value.id.toLowerCase();
+  return {
+    id: normalizeItemId(plugin, value.id),
+    source,
+    title: typeof value.title === 'string' && value.title.trim() ? value.title.trim().slice(0, 300) : plugin.name + '笔记',
+    author: typeof value.author === 'string' ? value.author.trim().slice(0, 180) : '',
+    text: typeof value.text === 'string' ? value.text.trim().slice(0, 100000) : '',
+    video: value.video === true,
+    expectedImages: Number.isInteger(value.expectedImages) ? Math.max(0, Math.min(25, value.expectedImages)) : 0,
+    tags: Array.isArray(value.tags) ? value.tags.filter(tag => typeof tag === 'string' &&
+      /^[\p{L}\p{N}_/-]{1,48}$/u.test(tag)).slice(0, 16) : []
+  };
+}
+
+function markdown(job, time) {
+  const { note, files, folder, plugin } = job;
+  const pictures = files.filter(file => file.type.startsWith('image/'));
+  const videos = files.filter(file => file.type.startsWith('video/'));
+  const videoStatus = note.video ? (videos.length ? '已保存到本地' : '仅保留原文链接') : '无';
+  const lines = [
+    '---', 'title: ' + JSON.stringify(note.title), 'source: ' + JSON.stringify(note.source),
+    'source_plugin: ' + JSON.stringify(plugin.name), 'source_id: ' + JSON.stringify(note.id),
+    'source_key: ' + JSON.stringify(sourceKey(plugin)),
+    'author: ' + JSON.stringify(note.author), 'archived: ' + JSON.stringify(new Date(time).toISOString())
+  ];
+  if (plugin.key === 'xhs') lines.push('xiaohongshu_id: ' + JSON.stringify(note.id));
+  lines.push('tags:', ...new Set([plugin.tag ?? '收藏大师', '收藏', ...note.tags].map(tag => '  - ' + JSON.stringify(tag))), '---',
+    '', '# ' + note.title.replace(/[\r\n]+/g, ' ').replace(/([\\<>\[\]!#])/g, '\\$1'));
+  if (note.source) lines.push('', '[打开原文](<' + note.source.replace(/[<>]/g, value => encodeURIComponent(value)) + '>)');
+  if (note.video) lines.push('', '视频 · ' + videoStatus);
+  if (pictures.length < note.expectedImages) lines.push('', '图片 · 已保存 ' + pictures.length + ' / ' + note.expectedImages + ' 张');
+  if (note.text) {
+    const safeText = note.text.replace(/([\\<>\x60*_\[\]#~!|])/g, '\\$1').replace(/^(\s*[-+]|\s*\d+\.) (?=\S)/gm, '\\$1 ');
+    lines.push('', safeText);
+  }
+  if (files.length) {
+    lines.push('', '## 附件', '');
+    for (const file of files) lines.push('![[../附件/' + folder + '/' + file.name + ']]');
+  }
+  return { body: lines.join('\n') + '\n', images: pictures.length, video: videos.length > 0 };
+}
+
+export async function startArchive({ plugins, settingsFile, port = archivePort, report = () => {}, openScheduledTab }) {
+  const jobs = new Map();
+  const base = path.dirname(settingsFile);
+  const builtin = new Map(plugins.map(plugin => [plugin.id, plugin]));
+  const clientsFile = path.join(base, 'clients.json');
+  const history = createHistory(path.join(base, 'archive.sqlite'), archiveRoot);
+  const allClients = () => [...plugins, ...readExternalClients(clientsFile, builtin)];
+  const schedules = new Map(plugins.filter(plugin => plugin.queue).map(plugin => [plugin.id, createSchedule(
+    path.join(base, plugin.key === 'xhs' ? 'archive-schedule.json' : plugin.key + '-schedule.json'),
+    openScheduledTab ? () => openScheduledTab(plugin) : undefined
+  )]));
+  const closeSchedules = () => { for (const schedule of schedules.values()) schedule.close(); };
+  function discard(folder, parent) {
+    if (!folder || !fs.existsSync(folder)) return;
+    if (path.dirname(fs.realpathSync(folder)) !== fs.realpathSync(parent)) throw new Error('附件临时目录位置无效。');
+    fs.rmSync(folder, { recursive: true });
+  }
+  function release(token, job) {
+    jobs.delete(token);
+    discard(job.staged, job.attachments);
+  }
+  const server = http.createServer({ requestTimeout: 180000 }, async (request, response) => {
+    function send(code, data) {
+      if (response.destroyed || response.writableEnded) return;
+      response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify(data));
+    }
+    const origin = request.headers.origin;
+    const extension = /^chrome-extension:\/\/([a-p]{32})$/.exec(origin ?? '')?.[1];
+    const plugin = builtin.get(extension) || (extension ? readExternalClients(clientsFile, builtin).find(client => client.id === extension) : null);
+    if (request.headers.host !== '127.0.0.1:' + server.address()?.port || !plugin) {
+      send(403, { error: '请在收藏大师中接入此 Edge 扩展。' });
+      return;
+    }
+    response.setHeader('Access-Control-Allow-Origin', origin);
+    response.setHeader('Access-Control-Allow-Methods', 'POST, PUT, DELETE, OPTIONS');
+    response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (request.headers['access-control-request-private-network'] === 'true')
+      response.setHeader('Access-Control-Allow-Private-Network', 'true');
+    if (request.method === 'OPTIONS') { response.writeHead(204).end(); return; }
+
+    try {
+      const schedule = schedules.get(extension);
+      if (!schedule && request.url.startsWith('/schedule/')) { send(404, { error: '此扩展未配置本地定时检查。' }); return; }
+      if (request.method === 'POST' && request.url === '/check') {
+        send(200, { vault: selectedVault(settingsFile).root });
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/archive/catalog') {
+        const vault = selectedVault(settingsFile);
+        await history.ensure(vault, allClients());
+        send(200, { vault: vault.root, ids: history.catalog(vault, plugin) });
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/archive/history') {
+        const vault = selectedVault(settingsFile);
+        await history.ensure(vault, allClients(), true);
+        send(200, { vault: vault.root, items: history.list(vault, plugin, 100) });
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/schedule/status') {
+        send(200, schedule.status());
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/schedule/change') {
+        const { enabled } = await readJson(request);
+        if (enabled === true) selectedVault(settingsFile);
+        send(200, schedule.set(enabled));
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/schedule/claim') {
+        const { token } = await readJson(request);
+        send(200, { accepted: schedule.claim(token) });
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/schedule/result') {
+        const { token, result } = await readJson(request);
+        schedule.finish(token, result);
+        send(200, schedule.status());
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/archive/start') {
+        const input = await readJson(request);
+        const note = metadata(input, plugin);
+        const vault = selectedVault(settingsFile);
+        if (input.vault !== undefined && input.vault !== vault.root)
+          throw new Error('桌面工具已切换笔记库，请重新同步收藏。');
+        await history.ensure(vault, allClients());
+        if (history.has(vault, plugin, note.id)) { send(200, { duplicate: true }); return; }
+        const directory = archiveRoot(vault.root, plugin, true);
+        const notes = childFolder(directory, '收藏');
+        const suffix = ' - ' + note.id + '.md';
+        if (jobs.size >= 30) throw new Error('归档队列已满，请稍后重试。');
+        if ([...jobs.values()].some(job => job.vault.id === vault.id && job.plugin.id === plugin.id && job.note.id === note.id))
+          throw new Error('这个条目正在归档。');
+        const attachments = childFolder(directory, '附件');
+        const token = crypto.randomUUID();
+        const staged = fs.mkdtempSync(path.join(attachments, '.pending-'));
+        const name = note.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 75)
+          .replace(/^[. ]+|[. ]+$/g, '') || plugin.name + '笔记';
+        jobs.set(token, { vault, plugin, note, notes, attachments, staged, files: [], tracks: new Map(),
+          folder: note.id + '-' + token.slice(0, 8), target: path.join(notes, name + suffix), updated: Date.now() });
+        send(200, { token });
+        return;
+      }
+      const match = /^\/archive\/([a-f0-9-]{36})\/(media|finish|video-track|audio-track|mux)$/.exec(request.url);
+      const token = match?.[1];
+      const job = jobs.get(token);
+      if (!job || job.plugin.id !== extension) { send(404, { error: '找不到该归档任务，请重新读取。' }); return; }
+      if (job.busy) { send(409, { error: '该条目仍在接收附件。' }); return; }
+      job.updated = Date.now();
+      const action = match[2];
+      const track = action.endsWith('-track');
+      if ((track || action === 'mux') && plugin.key !== 'bilibili') { send(404, { error: '扩展未配置分轨处理。' }); return; }
+      if ((action === 'media' || track) && request.method === 'PUT') {
+        const type = request.headers['content-type'];
+        const trackType = action === 'audio-track' ? 'audio/mp4' : 'video/mp4';
+        const limit = track ? (type === trackType && !job.tracks.has(action) ? ['mp4', action === 'audio-track' ? 40 : 150] : null) : limits.get(type);
+        if (!limit || job.files.length >= assetLimit)
+          throw new Error('附件格式不支持或超过数量限制。');
+        const sizeLimit = limit[1] * 1024 * 1024;
+        if (Number(request.headers['content-length']) > sizeLimit) throw new Error('附件超过大小限制。');
+        const name = track ? '.' + action + '.mp4' : String(job.files.length + 1).padStart(2, '0') + '.' + limit[0];
+        const file = path.join(job.staged, name);
+        let size = 0;
+        job.busy = true;
+        try {
+          await pipeline(request, new Transform({
+            transform(chunk, encoding, done) {
+              size += chunk.length;
+              if (size > sizeLimit) done(new Error('附件超过大小限制。'));
+              else done(null, chunk);
+            }
+          }), fs.createWriteStream(file, { flags: 'wx' }));
+          if (!size) throw new Error('附件为空。');
+          if (track) job.tracks.set(action, file);
+          else job.files.push({ type, name });
+        } catch (error) {
+          fs.rmSync(file, { force: true });
+          throw error;
+        } finally {
+          job.updated = Date.now();
+          job.busy = false;
+        }
+        send(200, { saved: true });
+        return;
+      }
+      if (action === 'mux' && request.method === 'POST') {
+        const video = job.tracks.get('video-track'), audio = job.tracks.get('audio-track');
+        if (!video || !audio || job.files.length >= assetLimit) throw new Error('音视频分轨不完整。');
+        const name = String(job.files.length + 1).padStart(2, '0') + '.mp4';
+        job.busy = true;
+        try {
+          await mergeMp4(base, video, audio, path.join(job.staged, name));
+          job.files.push({ type: 'video/mp4', name });
+        } finally {
+          job.busy = false;
+          job.updated = Date.now();
+          for (const file of job.tracks.values()) fs.rmSync(file, { force: true });
+          job.tracks.clear();
+        }
+        send(200, { saved: true });
+        return;
+      }
+      if (match[2] === 'finish' && request.method === 'DELETE') {
+        release(token, job);
+        send(200, { cancelled: true });
+        return;
+      }
+      if (match[2] === 'finish' && request.method === 'POST') {
+        for (const file of job.tracks.values()) fs.rmSync(file, { force: true });
+        job.tracks.clear();
+        const time = Date.now();
+        const output = markdown(job, time);
+        const temporary = path.join(job.notes, '.' + token + '.tmp');
+        const destination = path.join(job.attachments, job.folder);
+        let moved = false, committed = false;
+        try {
+          if (history.has(job.vault, job.plugin, job.note.id)) {
+            send(200, { duplicate: true });
+            return;
+          }
+          fs.writeFileSync(temporary, output.body, { flag: 'wx' });
+          if (job.files.length) {
+            fs.renameSync(job.staged, destination);
+            moved = true;
+          }
+          fs.linkSync(temporary, job.target);
+          committed = true;
+          const relative = filename => path.relative(job.vault.root, filename).split(path.sep).join('/');
+          try {
+            history.record(job.vault, { key: sourceKey(job.plugin), id: job.note.id, title: job.note.title,
+              url: job.note.source, date: time, notePath: relative(job.target),
+              expectedImages: Math.max(job.note.expectedImages, output.images), savedImages: output.images,
+              expectedVideo: job.note.video || output.video, savedVideo: output.video,
+              media: job.files.map(file => relative(path.join(destination, file.name))) });
+          } catch {
+            history.invalidate(job.vault);
+            throw new Error('笔记已保存，SQLite 记录写入失败。下次同步会重新识别。');
+          }
+        } finally {
+          fs.rmSync(temporary, { force: true });
+          if (!committed && moved) discard(destination, job.attachments);
+          release(token, job);
+        }
+        const media = job.note.video ? (output.video ? ' · 已保存视频' : ' · 视频仅保留链接') : '';
+        report('archive', job.plugin.name + ' · ' + job.note.title + media);
+        send(200, { saved: true, images: output.images, video: output.video });
+        return;
+      }
+      send(405, { error: '此操作不可用。' });
+    } catch (error) {
+      const message = error.code ? '写入笔记库失败（' + error.code + '）。' : error.message;
+      send(400, { error: message });
+    }
+  });
+  try { await new Promise((resolve, reject) => server.once('error', reject).listen(port, '127.0.0.1', resolve)); }
+  catch (error) { closeSchedules(); await history.close(); throw error; }
+  let initialVault;
+  try { initialVault = selectedVault(settingsFile); } catch { /* the user can select a vault later */ }
+  if (initialVault) history.ensure(initialVault, allClients()).catch(error => report('archive-warning', '归档记录导入失败。' + error.message));
+  const sweep = setInterval(() => {
+    for (const [token, job] of jobs) {
+      if (!job.busy && Date.now() - job.updated > 20 * 60 * 1000) {
+        try { release(token, job); } catch { /* the vault may be offline */ }
+      }
+    }
+  }, 60000);
+  sweep.unref();
+  return {
+    port: server.address().port,
+    async close() {
+      closeSchedules();
+      clearInterval(sweep);
+      await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+      await history.close();
+      for (const [token, job] of jobs) {
+        try { release(token, job); } catch { /* the vault may be offline */ }
+      }
+    }
+  };
+}

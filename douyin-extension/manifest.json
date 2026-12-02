@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "收藏大师 · 抖音",
+  "version": "1.0.0",
+  "description": "将抖音网页版的收藏、视频和图集归档到 Obsidian。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlBrZFkr/+29gQ9YiGCdqLmJ2cPxNaMC1OQnmcqqANNUe0K9h4JAxvuj9v03oDJo1Ifpn+D6dte2gtqFY6b6W2icVX3n+cBNQHzxPzTlCLDXy9K1ga49CD6wBM78akp0SCMIc6x4uC3Pm+m6CD8tJraZ/o9X5O+QWU7PCmAwp3+UW/fRmYhIFxY0i+xBFnKTLP91Zx+AhkcRhajVaYSb0q6RlQaWdQAlxrd0NFQDasCZ9Ubb1jFZCQiBlnS0ymOOYLt3Wt8ycpJVY2fNU6tszfvi3Qqpf+PyeeP6H0ILb+TCtgxZHz6qfwSRzmp+3Q8C7mbm8a4NT8Orpl9+4d5NajwIDAQAB",
+  "permissions": [
+    "scripting",
+    "storage",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "https://www.douyin.com/*",
+    "https://*.douyinvod.com/*",
+    "https://*.douyinpic.com/*",
+    "https://*.byteimg.com/*",
+    "https://*.douyinstatic.com/*",
+    "https://*.douyin.com/*",
+    "https://*.snssdk.com/*",
+    "https://*.amemv.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "同步抖音收藏到 Obsidian",
+    "default_popup": "launch.html"
+  }
+}
