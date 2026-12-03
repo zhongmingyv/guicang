@@ -16,6 +16,10 @@ button, .secondary { min-height: 38px; border: 0; border-radius: 8px; padding: 8
 button:disabled { opacity: .48; cursor: default; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #705dc3; outline-offset: 3px; }
 #status { margin-top: 16px; font-weight: 650; overflow-wrap: anywhere; }
+#options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; margin: 0 0 16px; padding: 0; border: 0; }
+#options legend { float: left; padding: 0; font-weight: 650; }
+#options label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#options input { width: 16px; height: 16px; accent-color: #5340a0; }
 .schedule { margin-top: 16px; padding-top: 12px; border-top: 1px solid #ececf3; }
 .schedule label { font-weight: 650; cursor: pointer; }
 .schedule input { accent-color: #5340a0; }

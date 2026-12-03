@@ -8,12 +8,13 @@
   <header>
     <div>
       <h1 id="heading">收藏大师</h1>
-      <p>自动打开你的收藏页，将尚未归档的笔记和附件写入 Obsidian。</p>
+      <p id="intro">自动打开你的收藏页，将尚未归档的笔记和附件写入 Obsidian。</p>
     </div>
     <a id="site-link" class="secondary" target="_blank" rel="noreferrer">打开网站 ↗</a>
   </header>
   <section class="work" aria-label="归档队列">
     <p id="connection" aria-live="polite">正在连接 Obsidian 笔记库…</p>
+    <fieldset id="options" hidden><legend>保存内容</legend></fieldset>
     <div class="toolbar">
       <button id="sync">同步收藏</button>
       <button id="favorites-link" class="secondary" disabled>查看收藏页</button>

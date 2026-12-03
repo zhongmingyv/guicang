@@ -13,7 +13,7 @@ export function createSchedule(file, openTab) {
       last: typeof saved.last?.result === 'string' && Number.isFinite(saved.last?.time) ? saved.last : null
     };
   } catch { /* no schedule has been configured */ }
-  let pending;
+  let pending, retryAt = 0;
 
   function persist(update) {
     const next = { ...state, ...update };
@@ -36,12 +36,14 @@ export function createSchedule(file, openTab) {
         finish(pending.token, '归档页未开始检查，下次到点会重试。');
       if (pending?.claimedAt && now - pending.claimedAt > 30 * 60 * 1000)
         finish(pending.token, '这次检查超时，下次到点会重试。');
-      if (!state.enabled || !openTab || pending || now < state.nextAt) return;
-      persist({ nextAt: now + period });
+      if (!state.enabled || !openTab || pending || now < state.nextAt || now < retryAt) return;
       const token = crypto.randomUUID();
       pending = { token, started: now };
-      try { await openTab(token); }
-      catch (error) { finish(token, '未能启动定时同步。' + error.message); }
+      try {
+        // 归档页未打开时保留到点状态，稍后再看。
+        if (await openTab(token) === false) { pending = null; retryAt = now + 5000; return; }
+        persist({ nextAt: now + period });
+      } catch (error) { persist({ nextAt: now + period }); finish(token, '未能启动定时同步。' + error.message); }
     } catch (error) {
       console.error('Archive schedule:', error.message);
     }

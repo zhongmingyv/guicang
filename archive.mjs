@@ -16,6 +16,7 @@ const limits = new Map([
   ['audio/mpeg', ['mp3', 80]], ['audio/ogg', ['ogg', 80]], ['audio/wav', ['wav', 80]],
   ['application/pdf', ['pdf', 80]]
 ]);
+const fileLimit = 300 * 1024 * 1024;
 const archiveId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 const assetLimit = 30;
 
@@ -119,6 +120,19 @@ function metadata(value, plugin) {
   };
 }
 
+// 微信文件保留原文件名，去掉 Windows 和 Obsidian 链接不允许的字符。
+function originalName(header) {
+  let name = '';
+  try { name = decodeURIComponent(header ?? ''); } catch { /* invalid names are rejected below */ }
+  name = name.replace(/[<>:"/\\|?*\[\]#^\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[. ]+|[. ]+$/g, '');
+  const extension = /\.[A-Za-z0-9]{1,12}$/.exec(name)?.[0] ?? '';
+  return Array.from(name.slice(0, name.length - extension.length)).slice(0, 60).join('').trim() + extension;
+}
+
+function embedPath(job, name) {
+  return '../附件/' + job.folder + '/' + name;
+}
+
 function markdown(job, time) {
   const { note, files, folder, plugin } = job;
   const pictures = files.filter(file => file.type.startsWith('image/'));
@@ -136,13 +150,16 @@ function markdown(job, time) {
   if (note.source) lines.push('', '[打开原文](<' + note.source.replace(/[<>]/g, value => encodeURIComponent(value)) + '>)');
   if (note.video) lines.push('', '视频 · ' + videoStatus);
   if (pictures.length < note.expectedImages) lines.push('', '图片 · 已保存 ' + pictures.length + ' / ' + note.expectedImages + ' 张');
-  if (note.text) {
+  if (job.body) lines.push('', job.body);
+  else if (note.text) {
     const safeText = note.text.replace(/([\\<>\x60*_\[\]#~!|])/g, '\\$1').replace(/^(\s*[-+]|\s*\d+\.) (?=\S)/gm, '\\$1 ');
     lines.push('', safeText);
   }
-  if (files.length) {
+  // 扩展提交排好版的正文时，图片已嵌在正文中，附件区只列出正文未引用的文件。
+  const unlisted = job.body ? files.filter(file => !job.body.includes(embedPath(job, file.name) + ']]')) : files;
+  if (unlisted.length) {
     lines.push('', '## 附件', '');
-    for (const file of files) lines.push('![[../附件/' + folder + '/' + file.name + ']]');
+    for (const file of unlisted) lines.push('![[' + embedPath(job, file.name) + ']]');
   }
   return { body: lines.join('\n') + '\n', images: pictures.length, video: videos.length > 0 };
 }
@@ -183,7 +200,7 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
     }
     response.setHeader('Access-Control-Allow-Origin', origin);
     response.setHeader('Access-Control-Allow-Methods', 'POST, PUT, DELETE, OPTIONS');
-    response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    response.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-File-Name');
     if (request.headers['access-control-request-private-network'] === 'true')
       response.setHeader('Access-Control-Allow-Private-Network', 'true');
     if (request.method === 'OPTIONS') { response.writeHead(204).end(); return; }
@@ -264,12 +281,13 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
       if ((action === 'media' || track) && request.method === 'PUT') {
         const type = request.headers['content-type'];
         const trackType = action === 'audio-track' ? 'audio/mp4' : 'video/mp4';
-        const limit = track ? (type === trackType && !job.tracks.has(action) ? ['mp4', action === 'audio-track' ? 40 : 150] : null) : limits.get(type);
+        const original = !track && plugin.key === 'wechat' && type === 'application/octet-stream' ? originalName(request.headers['x-file-name']) : '';
+        const limit = original ? ['', fileLimit / 1048576] : track ? (type === trackType && !job.tracks.has(action) ? ['mp4', action === 'audio-track' ? 40 : 150] : null) : limits.get(type);
         if (!limit || job.files.length >= assetLimit)
           throw new Error('附件格式不支持或超过数量限制。');
         const sizeLimit = limit[1] * 1024 * 1024;
         if (Number(request.headers['content-length']) > sizeLimit) throw new Error('附件超过大小限制。');
-        const name = track ? '.' + action + '.mp4' : String(job.files.length + 1).padStart(2, '0') + '.' + limit[0];
+        const name = track ? '.' + action + '.mp4' : String(job.files.length + 1).padStart(2, '0') + (original ? '-' + original : '.' + limit[0]);
         const file = path.join(job.staged, name);
         let size = 0;
         job.busy = true;
@@ -291,7 +309,7 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
           job.updated = Date.now();
           job.busy = false;
         }
-        send(200, { saved: true });
+        send(200, track ? { saved: true } : { saved: true, embed: embedPath(job, name) });
         return;
       }
       if (action === 'mux' && request.method === 'POST') {
@@ -317,6 +335,10 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
         return;
       }
       if (match[2] === 'finish' && request.method === 'POST') {
+        if (/^application\/json\b/.test(request.headers['content-type'] ?? '')) {
+          const { body } = await readJson(request);
+          if (typeof body === 'string' && body.trim()) job.body = body.replace(/\r\n?/g, '\n').trim().slice(0, 500000);
+        }
         for (const file of job.tracks.values()) fs.rmSync(file, { force: true });
         job.tracks.clear();
         const time = Date.now();

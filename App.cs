@@ -54,7 +54,12 @@ namespace EdgeObsidian
         private readonly AppSettings settings;
         private readonly Label edgeStatus, vaultStatus, archiveStatus;
         private readonly ComboBox vault;
-        private readonly Button edgeButton, archiveButton;
+        private readonly Button archiveButton;
+        private static readonly string[][] Platforms = {
+            new[] { "xhs", "小红书" }, new[] { "douyin", "抖音" },
+            new[] { "bilibili", "哔哩哔哩" }, new[] { "wechat", "微信文件传输助手" },
+            new[] { "zhihu", "知乎" }, new[] { "csdn", "CSDN" }
+        };
         private Process edgeWorker;
         private bool edgeFailed, refreshing;
 
@@ -64,8 +69,8 @@ namespace EdgeObsidian
             settings = ReadSettings();
             Text = "收藏大师";
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(660, 420);
-            MinimumSize = new Size(560, 425);
+            ClientSize = new Size(720, 496);
+            MinimumSize = new Size(680, 501);
             BackColor = Color.FromArgb(243, 244, 249);
             ForeColor = Ink;
             Font = new Font("Microsoft YaHei UI", 9F);
@@ -74,7 +79,7 @@ namespace EdgeObsidian
             var layout = Grid(1, 4);
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 94));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 136));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 102));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 178));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(layout);
 
@@ -103,22 +108,31 @@ namespace EdgeObsidian
             destination.SetColumnSpan(vaultStatus, 2);
             layout.Controls.Add(destination, 0, 1);
 
-            var browser = Card(3, 2, 0);
-            browser.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            browser.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 106));
-            browser.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128));
-            browser.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-            browser.Controls.Add(Label("浏览器扩展", 11F, FontStyle.Bold, Ink), 0, 0);
-            edgeStatus = Label("在 Edge 中选择要同步的平台。", 9F, FontStyle.Regular, Muted);
-            browser.Controls.Add(edgeStatus, 0, 1);
-            var connect = Button("接入扩展", false);
-            connect.Margin = new Padding(5, 9, 0, 9);
-            browser.Controls.Add(connect, 1, 0);
-            browser.SetRowSpan(connect, 2);
-            edgeButton = Button("打开 Edge", true);
-            edgeButton.Margin = new Padding(10, 9, 0, 9);
-            browser.Controls.Add(edgeButton, 2, 0);
-            browser.SetRowSpan(edgeButton, 2);
+            const int columns = 3;
+            int rows = (Platforms.Length + columns - 1) / columns;
+            var browser = Card(columns, rows + 2, 0);
+            for (int column = 0; column < columns; column++) browser.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / columns));
+            browser.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            for (int row = 0; row < rows; row++) browser.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            browser.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            var browserHeading = Label("打开平台", 11F, FontStyle.Bold, Ink);
+            browser.Controls.Add(browserHeading, 0, 0);
+            browser.SetColumnSpan(browserHeading, columns - 1);
+            var connect = Button("接入第三方扩展", false);
+            connect.Font = new Font("Microsoft YaHei UI", 8.5F);
+            connect.Margin = new Padding(5, 2, 0, 2);
+            browser.Controls.Add(connect, columns - 1, 0);
+            for (int index = 0; index < Platforms.Length; index++)
+            {
+                var key = Platforms[index][0];
+                var platform = Button(Platforms[index][1], true);
+                platform.Margin = new Padding(index % columns == 0 ? 0 : 6, 5, 0, 5);
+                platform.Click += delegate { StartEdge(key); };
+                browser.Controls.Add(platform, index % columns, 1 + index / columns);
+            }
+            edgeStatus = Label("点平台按钮，打开它的网站和归档页。每个平台一个 Edge 窗口。", 9F, FontStyle.Regular, Muted);
+            browser.Controls.Add(edgeStatus, 0, rows + 1);
+            browser.SetColumnSpan(edgeStatus, columns);
             layout.Controls.Add(browser, 0, 2);
 
             var footer = Grid(2, 2);
@@ -144,10 +158,9 @@ namespace EdgeObsidian
                 try { Process.Start(new ProcessStartInfo("obsidian://choose-vault") { UseShellExecute = true }); }
                 catch (System.ComponentModel.Win32Exception) { SetVaultStatus("Windows 未能打开 Obsidian。", ErrorColor); }
             };
-            edgeButton.Click += delegate { StartEdge(); };
             connect.Click += delegate { ConnectExtension(); };
             archiveButton.Click += delegate { OpenArchive(); };
-            Shown += delegate { if (openEdge || !settings.ArchiveInitialized) StartEdge(); };
+            Shown += delegate { if (openEdge || !settings.ArchiveInitialized) StartEdge(null); };
         }
 
         private static TableLayoutPanel Grid(int columns, int rows)
@@ -245,9 +258,20 @@ namespace EdgeObsidian
                 dialog.ShowDialog(this);
         }
 
-        private void StartEdge()
+        private void StartEdge(string platform)
         {
-            if (edgeWorker != null && !edgeWorker.HasExited) return;
+            if (edgeWorker != null && !edgeWorker.HasExited)
+            {
+                if (platform == null) return;
+                try
+                {
+                    edgeWorker.StandardInput.WriteLine("open " + platform);
+                    edgeWorker.StandardInput.Flush();
+                }
+                catch (IOException) { SetEdgeStatus("Edge 正在关闭，请稍后再试。", ErrorColor); }
+                catch (InvalidOperationException) { SetEdgeStatus("Edge 正在关闭，请稍后再试。", ErrorColor); }
+                return;
+            }
             var edgePath = new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) }
                 .Select(directory => Path.Combine(directory, @"Microsoft\Edge\Application\msedge.exe")).FirstOrDefault(File.Exists);
             if (edgePath == null) { SetEdgeStatus("没有找到 Microsoft Edge。", ErrorColor); return; }
@@ -255,12 +279,11 @@ namespace EdgeObsidian
             try
             {
                 edgeFailed = false;
-                edgeButton.Enabled = false;
                 SetEdgeStatus("正在准备浏览器扩展…", Muted);
                 edgeWorker = new Process { EnableRaisingEvents = true, StartInfo = new ProcessStartInfo {
-                    FileName = "node.exe", Arguments = "\"" + worker + "\" \"" + edgePath + "\" " + FileVersionInfo.GetVersionInfo(edgePath).ProductVersion,
+                    FileName = "node.exe", Arguments = "\"" + worker + "\" \"" + edgePath + "\" " + FileVersionInfo.GetVersionInfo(edgePath).ProductVersion + (platform == null ? "" : " " + platform),
                     WorkingDirectory = root, CreateNoWindow = true, UseShellExecute = false,
-                    RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8
+                    RedirectStandardOutput = true, RedirectStandardInput = true, StandardOutputEncoding = Encoding.UTF8
                 } };
                 edgeWorker.OutputDataReceived += delegate(object sender, DataReceivedEventArgs args)
                 {
@@ -273,8 +296,6 @@ namespace EdgeObsidian
                     process.WaitForExit();
                     OnUi(() => {
                         if (exitCode != 0 && !edgeFailed) SetEdgeStatus("Edge 启动未完成，可重试。", ErrorColor);
-                        edgeButton.Enabled = true;
-                        edgeButton.Text = "打开 Edge";
                     });
                 };
                 edgeWorker.Start();
@@ -284,7 +305,6 @@ namespace EdgeObsidian
             {
                 SetEdgeStatus("无法运行 Edge 安装工具。" + error.Message, ErrorColor);
                 edgeWorker = null;
-                edgeButton.Enabled = true;
             }
         }
 
@@ -312,7 +332,6 @@ namespace EdgeObsidian
             if (type == "ready")
             {
                 settings.ArchiveInitialized = true;
-                edgeButton.Text = "Edge 已打开";
                 try { PersistSettings(); }
                 catch (IOException) { SetVaultStatus("未能保存笔记库设置。", ErrorColor); }
                 catch (UnauthorizedAccessException) { SetVaultStatus("未能保存笔记库设置。", ErrorColor); }

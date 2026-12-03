@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
+import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
@@ -14,11 +15,25 @@ const profile = path.join(state, 'edge-profile');
 const lockPath = path.join(state, 'edge.lock');
 const extension = path.resolve(root, '..', 'resume-capture', 'extension');
 const bundled = [
-  { key: 'xhs', name: '小红书', tag: '小红书' },
-  { key: 'douyin', name: '抖音', tag: '抖音' },
-  { key: 'bilibili', name: '哔哩哔哩', tag: '哔哩哔哩' }
+  { key: 'xhs', name: '小红书', tag: '小红书', home: 'https://www.xiaohongshu.com/explore' },
+  { key: 'douyin', name: '抖音', tag: '抖音', home: 'https://www.douyin.com/' },
+  { key: 'bilibili', name: '哔哩哔哩', tag: '哔哩哔哩', home: 'https://www.bilibili.com/' },
+  { key: 'wechat', name: '微信文件传输助手', tag: '微信', home: 'https://filehelper.weixin.qq.com/' },
+  { key: 'zhihu', name: '知乎', tag: '知乎', home: 'https://www.zhihu.com/collections/mine' },
+  { key: 'csdn', name: 'CSDN', tag: 'CSDN', home: 'https://i.csdn.net/#/user-center/collection-list?type=1' }
 ];
-const [edge, version] = process.argv.slice(2);
+const [edge, version, initialPlatform] = process.argv.slice(2);
+
+// 桌面工具通过标准输入发送「open 平台」，在已打开的 Edge 中显示该平台的窗口。
+const requests = [];
+let showPlatform = null;
+const commands = readline.createInterface({ input: process.stdin });
+commands.on('line', line => {
+  const key = /^open ([a-z]+)$/.exec(line.trim())?.[1];
+  if (!key) return;
+  if (showPlatform) showPlatform(key).catch(error => report('status', '未能打开平台窗口。' + error.message));
+  else requests.push(key);
+});
 
 process.stdout.on('error', error => {
   if (error.code !== 'EPIPE') process.exitCode = 1;
@@ -142,7 +157,7 @@ function prepareArchiveExtensions() {
   const shared = path.join(root, 'extension-common');
   return bundled.map(plugin => {
     const directory = path.join(root, plugin.key + '-extension');
-    for (const asset of ['queue.html', 'queue.css', 'queue.js', 'launch.html', 'launch.js'])
+    for (const asset of ['queue.html', 'queue.css', 'queue.js', 'launch.html', 'launch.js', 'article.js'])
       fs.copyFileSync(path.join(shared, asset), path.join(directory, asset));
     const id = extensionId(path.join(directory, 'manifest.json'));
     return { ...plugin, directory, id, queue: 'chrome-extension://' + id + '/queue.html' };
@@ -151,10 +166,12 @@ function prepareArchiveExtensions() {
 
 async function main() {
   if (!fs.existsSync(edge ?? '')) throw new Error('没有找到 Microsoft Edge。');
-  const manifestPath = path.join(extension, 'manifest.json');
-  if (!fs.existsSync(manifestPath)) throw new Error('没有找到简历扩展目录。');
+  // 简历扩展在同级的 resume-capture 目录中，缺少时跳过，不影响收藏归档。
+  const withResume = fs.existsSync(path.join(extension, 'manifest.json'));
   if (!takeLock()) {
     report('existing', '应用的 Edge 会话正在运行或启动中。');
+    commands.close();
+    process.stdin.destroy();
     return;
   }
 
@@ -197,11 +214,11 @@ async function main() {
       'chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}, () => done(!chrome.runtime.lastError));});'
     });
     if (!developerMode) throw new Error('无法在应用的独立 Edge 配置中启用开发人员模式。');
-    const resumeId = await install(socketUrl, extension);
+    const resumeIds = withResume ? [await install(socketUrl, extension)] : [];
     for (const plugin of plugins) {
       if (await install(socketUrl, plugin.directory) !== plugin.id) throw new Error(plugin.name + '扩展的标识与桌面工具不匹配。');
     }
-    const installed = await call(base, 'POST', sessionPath + '/execute/async', { args: [[resumeId, ...plugins.map(plugin => plugin.id)]], script:
+    const installed = await call(base, 'POST', sessionPath + '/execute/async', { args: [[...resumeIds, ...plugins.map(plugin => plugin.id)]], script:
       'const done = arguments[arguments.length - 1], ids = arguments[0];' +
       'chrome.developerPrivate.getExtensionsInfo({includeDisabled:true,includeTerminated:true}, entries => {' +
       'done(ids.every(id => entries.some(entry => entry.id === id && entry.state === "ENABLED")));});'
@@ -210,30 +227,55 @@ async function main() {
     archive = await startArchive({ plugins, settingsFile: path.join(state, 'settings.json'), report,
       async openScheduledTab(plugin) {
         const queueUrl = plugin.queue;
-        const { contexts } = await browserCommand(socketUrl, 'browsingContext.getTree', { maxDepth: 0 });
+        // Edge 正在关闭时读不到标签页，按未打开处理。
+        const { contexts } = await browserCommand(socketUrl, 'browsingContext.getTree', { maxDepth: 0 }).catch(() => ({ contexts: [] }));
         const dashboard = contexts.find(tab => tab.url === queueUrl || tab.url.startsWith(queueUrl + '?'));
-        if (dashboard) {
-          await browserCommand(socketUrl, 'script.evaluate', { target: { context: dashboard.context },
-            expression: "window.dispatchEvent(new Event('archive-schedule-due'))", awaitPromise: false }).catch(() => {});
-          return;
-        }
-        const { context } = await browserCommand(socketUrl, 'browsingContext.create', { type: 'tab', background: true });
-        try {
-          await browserCommand(socketUrl, 'browsingContext.navigate', { context,
-            url: queueUrl, wait: 'none' });
-        } catch (error) {
-          await browserCommand(socketUrl, 'browsingContext.close', { context }).catch(() => {});
-          throw error;
-        }
+        // 没有打开归档页的平台不自动同步，避免在别的平台窗口里弹出它的网页。
+        if (!dashboard) return false;
+        await browserCommand(socketUrl, 'script.evaluate', { target: { context: dashboard.context },
+          expression: "window.dispatchEvent(new Event('archive-schedule-due'))", awaitPromise: false }).catch(() => {});
+        return true;
       }
     });
-    await call(base, 'POST', sessionPath + '/url', { url: plugins[0].queue });
-    for (const plugin of plugins.slice(1)) {
-      const tab = await call(base, 'POST', sessionPath + '/window/new', { type: 'tab' });
-      await call(base, 'POST', sessionPath + '/window', { handle: tab.handle });
-      await call(base, 'POST', sessionPath + '/url', { url: plugin.queue });
+    // 每个平台一个窗口：归档页加上平台网站，方便登录。已打开时切换到该平台的网站标签页。
+    const command = (method, params) => browserCommand(socketUrl, method, params);
+    const sameSite = (value, home) => {
+      try { return new URL(value).hostname === new URL(home).hostname; } catch { return false; }
+    };
+    showPlatform = async (key, reuse) => {
+      const plugin = plugins.find(candidate => candidate.key === key);
+      if (!plugin) return;
+      const { contexts } = await command('browsingContext.getTree', { maxDepth: 0 });
+      const queue = contexts.find(tab => tab.url === plugin.queue || tab.url.startsWith(plugin.queue + '?'));
+      const page = contexts.find(tab => sameSite(tab.url, plugin.home));
+      if (queue || page) {
+        if (!queue) {
+          const { context } = await command('browsingContext.create', { type: 'tab', referenceContext: page.context, background: true });
+          await command('browsingContext.navigate', { context, url: plugin.queue, wait: 'none' });
+        }
+        await command('browsingContext.activate', { context: (page ?? queue).context });
+        return;
+      }
+      const window = reuse ?? (await command('browsingContext.create', { type: 'window' })).context;
+      await command('browsingContext.navigate', { context: window, url: plugin.queue, wait: 'none' });
+      const { context } = await command('browsingContext.create', { type: 'tab', referenceContext: window });
+      await command('browsingContext.navigate', { context, url: plugin.home, wait: 'none' });
+      await command('browsingContext.activate', { context });
+    };
+    const { contexts: [first] } = await command('browsingContext.getTree', { maxDepth: 0 });
+    const opening = [...new Set([initialPlatform, ...requests.splice(0)].filter(key => plugins.some(plugin => plugin.key === key)))];
+    if (opening.length) {
+      for (const [index, key] of opening.entries()) await showPlatform(key, index === 0 ? first?.context : undefined);
+    } else {
+      await call(base, 'POST', sessionPath + '/url', { url: plugins[0].queue });
+      for (const plugin of plugins.slice(1)) {
+        const tab = await call(base, 'POST', sessionPath + '/window/new', { type: 'tab' });
+        await call(base, 'POST', sessionPath + '/window', { handle: tab.handle });
+        await call(base, 'POST', sessionPath + '/url', { url: plugin.queue });
+      }
     }
-    report('ready', plugins.map(plugin => plugin.name).join('、') + '和简历扩展已启用。');
+    for (const key of requests.splice(0)) await showPlatform(key).catch(() => {});
+    report('ready', plugins.map(plugin => plugin.name).join('、') + (withResume ? '和简历扩展已启用。' : '扩展已启用。'));
 
     for (;;) {
       await delay(4000);
@@ -242,6 +284,9 @@ async function main() {
     }
     report('closed', 'Edge 窗口已关闭，可再次打开。');
   } finally {
+    showPlatform = null;
+    commands.close();
+    process.stdin.destroy();
     if (archive) await archive.close();
     if (sessionPath) {
       try { await call(base, 'DELETE', sessionPath, undefined, 6000); } catch { /* already closed */ }
@@ -252,6 +297,8 @@ async function main() {
 }
 
 main().catch(error => {
+  commands.close();
+  process.stdin.destroy();
   report('error', error.name === 'TimeoutError'
     ? '等待 Edge 响应超时。如果已有独立 Edge 窗口，请关闭后重试。'
     : 'Edge 启动失败。' + error.message.split('\n')[0]);

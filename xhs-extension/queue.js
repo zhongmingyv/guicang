@@ -15,6 +15,10 @@ function profilePage(value) {
 
 document.title = '收藏大师 · ' + name;
 document.getElementById('heading').textContent = document.title;
+for (const [id, value] of Object.entries(platform.text ?? {})) {
+  const element = document.getElementById(id);
+  if (element) element.textContent = value;
+}
 const siteLink = document.getElementById('site-link');
 siteLink.href = site + homePath;
 siteLink.textContent = '打开' + name + ' ↗';
@@ -29,6 +33,29 @@ if (syncOnOpen) {
   history.replaceState(null, '', launch.href);
 }
 const rows = new Map();
+// 平台可提供保存内容的勾选项，选择记在扩展本地存储中。
+const chosenKinds = new Set();
+if (platform.options) {
+  const { saveKinds } = await chrome.storage.local.get('saveKinds');
+  const box = document.getElementById('options');
+  for (const { key, label, checked } of platform.options) {
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = saveKinds?.[key] ?? checked === true;
+    if (input.checked) chosenKinds.add(key);
+    input.addEventListener('change', () => {
+      if (input.checked) chosenKinds.add(key);
+      else chosenKinds.delete(key);
+      chrome.storage.local.set({ saveKinds: Object.fromEntries(platform.options.map(option => [option.key, chosenKinds.has(option.key)])) })
+        .catch(error => status('未能保存勾选。' + error.message));
+    });
+    const wrapper = document.createElement('label');
+    wrapper.append(input, label);
+    box.append(wrapper);
+  }
+  box.hidden = false;
+}
+const wanted = entry => !platform.options || chosenKinds.has(entry.kind);
 const types = new Map([
   ['image/jpeg', 25], ['image/png', 25], ['image/webp', 25], ['image/gif', 25],
   ['image/avif', 25], ['video/mp4', 160], ['video/webm', 160]
@@ -78,7 +105,9 @@ async function availableTabs() {
 }
 
 async function page(tabId, action) {
-  const [response] = await chrome.scripting.executeScript({ target: { tabId }, func: inspectPage, args: [action ?? null] });
+  const [response] = await chrome.scripting.executeScript({
+    target: { tabId }, world: platform.world ?? 'ISOLATED', func: inspectPage, args: [action ?? null]
+  });
   return response?.result;
 }
 
@@ -117,7 +146,7 @@ async function scan() {
     await availableTabs();
     if (!elements.source.value) throw new Error('请先登录' + name + '并打开「' + label + '」，或打开一篇笔记。');
     const data = await page(Number(elements.source.value));
-    const entries = data?.detail ? [data.detail] : data?.links || [];
+    const entries = (data?.detail ? [data.detail] : data?.links || []).filter(wanted);
     for (const entry of entries) add(entry);
     status(entries.length ? '本次读取 ' + entries.length + ' 条。滚动收藏页后可继续读取，队列会合并重复条目。'
       : '当前页面未找到笔记。请切到收藏页，等待条目加载后重试。');
@@ -125,13 +154,14 @@ async function scan() {
   finally { scanning = false; controls(); }
 }
 
-async function bridge(path, method, payload) {
+async function bridge(path, method, payload, fileName) {
   const timeout = path.endsWith('/mux') ? 130000 : method === 'PUT' ? 90000
     : path === '/archive/catalog' || path === '/archive/start' ? 45000 : 12000;
   const options = { method, signal: AbortSignal.timeout(timeout), credentials: 'omit' };
   if (payload instanceof Blob) {
     options.body = payload;
     options.headers = { 'Content-Type': payload.type };
+    if (fileName) options.headers['X-File-Name'] = encodeURIComponent(fileName);
   } else if (payload !== undefined) {
     options.body = JSON.stringify(payload);
     options.headers = { 'Content-Type': 'application/json' };
@@ -169,13 +199,16 @@ async function keptFavoritesTab() {
 }
 
 async function collectPaged(tabId, profile, entries) {
-  const folders = new Map([[profile, '']]);
+  const folders = new Map([[profile, { url: profile, name: '' }]]);
   const visited = new Set();
   let pages = 0;
-  for (const [url, name] of folders) {
+  for (const folder of folders.values()) {
     if (pause) return false;
-    if ((await chrome.tabs.get(tabId)).url !== url) {
-      await chrome.tabs.update(tabId, { url });
+    if (folder.action) {
+      if (!await inspectSite(tabId, folder.action)) return false;
+      await delay(600);
+    } else if ((await chrome.tabs.get(tabId)).url !== folder.url) {
+      await chrome.tabs.update(tabId, { url: folder.url });
       await delay(550);
     }
     let previous;
@@ -185,15 +218,20 @@ async function collectPaged(tabId, profile, entries) {
       for (let attempt = 0; attempt < 18 && !pause; attempt++) {
         snapshot = await inspectSite(tabId, 'favorites');
         if (snapshot?.blocked) throw new Error('当前收藏夹无法打开，请确认 B 站登录状态。');
-        if (snapshot?.favorites && snapshot.ready && snapshot.page !== previous) break;
+        if (snapshot?.favorites && snapshot.ready && snapshot.page !== previous &&
+            (!folder.action || snapshot.selectedFolder === folder.index)) break;
         await delay(550);
       }
-      if (pause || !snapshot?.ready || snapshot.page === previous) {
+      if (pause || !snapshot?.ready || snapshot.page === previous || (folder.action && snapshot.selectedFolder !== folder.index)) {
         if (!entries.size && !pause) throw new Error('未读取到收藏列表，请确认已登录 B 站。');
         return false;
       }
-      for (const folder of snapshot.folders || []) {
-        if (profilePage(folder.url) && !folders.has(folder.url) && folders.size < 100) folders.set(folder.url, folder.name);
+      for (const child of snapshot.folders || []) {
+        const safeAction = /^folder:\d+$/.test(child.action ?? '') && Number.isInteger(child.index);
+        const key = child.action ?? child.url;
+        if ((safeAction || profilePage(child.url)) && !folders.has(key) && folders.size < 100 &&
+            (!safeAction || child.index !== snapshot.selectedFolder))
+          folders.set(key, child);
       }
       const visit = snapshot.folder + ':' + snapshot.page;
       if (!visited.has(visit)) {
@@ -201,8 +239,8 @@ async function collectPaged(tabId, profile, entries) {
         pages++;
         for (const item of snapshot.links) {
           const tags = new Set(entries.get(item.id)?.tags);
-          const folder = (snapshot.name || name).replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_-]/gu, '').slice(0, 36);
-          if (folder) tags.add('B站收藏/' + folder);
+          const name = (snapshot.name || folder.name).replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_-]/gu, '').slice(0, 36);
+          if (name) tags.add('B站收藏/' + name);
           entries.set(item.id, { ...item, tags: [...tags] });
         }
       }
@@ -278,7 +316,14 @@ async function collectFavorites() {
 }
 
 async function detailFor(note) {
-  let tab, found, foundAt, triedPlayback = false;
+  let tab, found, foundAt, triedPlayback = false, retain = false;
+  function finish(detail) {
+    if (platform.readMedia && (detail.videoUrl || detail.tracks)) {
+      retain = true;
+      detail.mediaTab = tab.id;
+    }
+    return detail;
+  }
   try {
     tab = await chrome.tabs.create({ url: 'about:blank', active: false });
     if (platform.playbackHosts) playback.set(tab.id, new Map());
@@ -309,28 +354,29 @@ async function detailFor(note) {
           foundAt ??= attempt;
           if (attempt - foundAt >= (result.video && !result.videoUrl ? (platform.playbackHosts ? 15 : 8) : 2) ||
               (result.videoUrl || result.tracks || (result.text && !result.video && result.images.length > 1)))
-            return result;
+            return finish(result);
         }
       }
       await delay(500);
     }
-    if (found) return found;
+    if (found) return finish(found);
     throw new Error('未能读取原文。请确认 Edge 已登录' + name + '，并且此笔记仍可打开。');
   } finally {
     if (tab) {
       playback.delete(tab.id);
-      await chrome.tabs.remove(tab.id).catch(() => {});
+      if (!retain) await chrome.tabs.remove(tab.id).catch(() => {});
     }
   }
 }
 
-async function attachment(url, prefix, track) {
+async function attachment(url, prefix) {
   try {
-    const response = await fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(45000) });
+    const response = await fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(45000),
+      ...(platform.imageReferrerPolicy ? { referrerPolicy: platform.imageReferrerPolicy } : {}) });
     const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-    const max = (track ? (track === 'audio/mp4' ? 40 : 150) : types.get(type) || 0) * 1024 * 1024;
+    const max = (types.get(type) || 0) * 1024 * 1024;
     const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') || '');
-    if (!response.ok || !response.body || (!track && !type?.startsWith(prefix)) || !max ||
+    if (!response.ok || !response.body || !type?.startsWith(prefix) || !max ||
         Number(response.headers.get('content-length')) > max ||
         (response.status === 206 && (!range || Number(range[1]) + 1 !== Number(range[2])))) {
       await response.body?.cancel();
@@ -347,43 +393,81 @@ async function attachment(url, prefix, track) {
       chunks.push(value);
     }
     if (!size) return null;
-    const result = new Blob(chunks, { type: track || type });
-    if (track) {
-      const head = new Uint8Array(await result.slice(4, 8).arrayBuffer());
-      if (String.fromCharCode(...head) !== 'ftyp') return null;
-    }
-    return result;
+    return new Blob(chunks, { type });
   } catch { return null; }
+}
+
+async function playbackAttachment(tabId, slot, url, mime) {
+  const limit = (mime === 'audio/mp4' ? 40 : 150) * 1024 * 1024;
+  const chunks = [];
+  let size = 0;
+  const transfer = async (action, args = []) => {
+    const [answer] = await chrome.scripting.executeScript({
+      target: { tabId }, world: 'MAIN', func: platform.readMedia, args: [action, slot, ...args]
+    });
+    return answer?.result;
+  };
+  try {
+    if (!await transfer('open', [url, limit])) return null;
+    for (;;) {
+      const chunk = await transfer('next');
+      if (!chunk) return null;
+      const bytes = Uint8Array.from(atob(chunk.data), code => code.charCodeAt(0));
+      size += bytes.length;
+      if (size > limit) return null;
+      chunks.push(bytes);
+      if (chunk.done) break;
+    }
+    if (!size) return null;
+    const file = new Blob(chunks, { type: mime });
+    const header = new Uint8Array(await file.slice(4, 8).arrayBuffer());
+    return String.fromCharCode(...header) === 'ftyp' ? file : null;
+  } catch { return null; }
+  finally { await transfer('close').catch(() => {}); }
 }
 
 async function save(row, vault) {
   row.result.textContent = '读取原文…';
-  const detail = row.note.images && ((!platform.playbackHosts && !platform.readPlayback) || !row.note.video || row.note.videoUrl)
+  let detail = row.note.images && ((!platform.playbackHosts && !platform.readPlayback) || !row.note.video || row.note.videoUrl)
     ? row.note : await detailFor(row.note);
-  row.label.textContent = detail.title;
-  const job = await bridge('/archive/start', 'POST', {
-    id: detail.id, title: detail.title, text: detail.text, author: detail.author, video: detail.video,
-    expectedImages: detail.images.length, tags: row.note.tags,
-    source: detail.source || new URL(detail.url).origin + new URL(detail.url).pathname, vault
-  });
-  if (job.duplicate) return null;
-  const jobPath = '/archive/' + job.token;
+  if (platform.expand) detail = await platform.expand(detail);
+  let jobPath;
   try {
+    row.label.textContent = detail.title;
+    const job = await bridge('/archive/start', 'POST', {
+      id: detail.id, title: detail.title, text: detail.text, author: detail.author, video: detail.video,
+      expectedImages: detail.images.length, tags: row.note.tags,
+      source: detail.source || (detail.url ? new URL(detail.url).origin + new URL(detail.url).pathname : ''), vault
+    });
+    if (job.duplicate) return null;
+    jobPath = '/archive/' + job.token;
+    if (detail.file) {
+      row.result.textContent = '下载附件…';
+      const blob = await platform.fetchFile(detail.file);
+      await bridge(jobPath + '/media', 'PUT', blob, detail.file.name);
+    }
+    const embeds = [];
     for (const [index, url] of detail.images.entries()) {
       row.result.textContent = '保存图片 ' + (index + 1) + ' / ' + detail.images.length + '…';
       const blob = await attachment(url, 'image/');
-      if (blob) await bridge(jobPath + '/media', 'PUT', blob);
+      if (blob) embeds[index] = (await bridge(jobPath + '/media', 'PUT', blob)).embed;
     }
+    // 排好版的正文中，图片以 <<cm-image:N>> 占位：保存成功的换成本地附件，失败的保留原图链接。
+    const body = detail.markdown?.replace(/<<cm-image:(\d+)>>/g, (_, index) => embeds[index] ? '![[' + embeds[index] + ']]'
+      : detail.images[index] ? '![](' + detail.images[index].replace(/[()\s<>]/g, encodeURIComponent) + ')' : '');
     if (detail.videoUrl) {
       row.result.textContent = '保存视频…';
-      const blob = await attachment(detail.videoUrl, 'video/');
+      const blob = detail.mediaTab
+        ? await playbackAttachment(detail.mediaTab, 'video', detail.videoUrl, 'video/mp4')
+        : await attachment(detail.videoUrl, 'video/');
       if (blob) await bridge(jobPath + '/media', 'PUT', blob);
     }
     if (detail.tracks) {
       row.result.textContent = '下载并合并音视频…';
       try {
         const [video, audio] = await Promise.all([
-          attachment(detail.tracks.video, 'video/', 'video/mp4'), attachment(detail.tracks.audio, 'audio/', 'audio/mp4')
+          playbackAttachment(detail.mediaTab, 'video', detail.tracks.video, 'video/mp4'),
+          playbackAttachment(detail.mediaTab, 'audio', detail.tracks.audio, 'audio/mp4')
         ]);
         if (video && audio) {
           await bridge(jobPath + '/video-track', 'PUT', video);
@@ -392,25 +476,28 @@ async function save(row, vault) {
         }
       } catch { /* preserve the note and cover when media cannot be saved */ }
     }
-    const result = await bridge(jobPath + '/finish', 'POST');
+    const result = await bridge(jobPath + '/finish', 'POST', body ? { body } : undefined);
     if (result.duplicate) return null;
     let summary = '已写入';
     if (detail.images.length) summary += ' · 图片 ' + result.images + '/' + detail.images.length;
     if (detail.video) summary += result.video ? ' · 视频已保存' : ' · 视频仅保留链接';
     return summary;
   } catch (error) {
-    await bridge(jobPath + '/finish', 'DELETE').catch(() => {});
+    if (jobPath) await bridge(jobPath + '/finish', 'DELETE').catch(() => {});
     throw error;
+  } finally {
+    if (detail.mediaTab) await chrome.tabs.remove(detail.mediaTab).catch(() => {});
   }
 }
 
 async function run(automatic) {
   if (working || scanning) return;
+  if (automatic && platform.options && !chosenKinds.size) { status('请至少勾选一种要保存的内容。'); return; }
   working = true;
   pause = false;
   for (const row of rows.values()) row.check.disabled = true;
   controls();
-  let saved = 0, skipped = 0, failed = 0, complete = true;
+  let saved = 0, skipped = 0, failed = 0, complete = true, stopped = '';
   try {
     const { vault, ids } = await bridge('/archive/catalog', 'POST');
     elements.connection.textContent = 'Obsidian 笔记库 · ' + vault;
@@ -418,11 +505,13 @@ async function run(automatic) {
     if (automatic) {
       rows.clear();
       elements.items.replaceChildren();
-      const favorites = await collectFavorites();
+      const favorites = platform.collect
+        ? await platform.collect({ status, paused: () => pause, delay, page }).finally(() => updateFavoritesLink().catch(() => {}))
+        : await collectFavorites();
       complete = favorites.complete;
-      for (const entry of favorites.entries.values()) add(entry);
+      for (const entry of favorites.entries.values()) if (wanted(entry)) add(entry);
       if (!rows.size && !pause) {
-        status(complete ? '收藏页暂时没有可归档的笔记。' : '本次没有读到收藏，请稍后重试。');
+        status(complete ? platform.emptyMessage ?? '收藏页暂时没有可归档的笔记。' : '本次没有读到收藏，请稍后重试。');
         return;
       }
     }
@@ -451,10 +540,11 @@ async function run(automatic) {
         row.result.textContent = error.message;
         row.result.className = 'error';
         failed++;
+        if (error.stop) { stopped = error.message; break; }
       }
     }
     const result = '新增 ' + saved + ' 条，跳过已归档 ' + skipped + ' 条，失败 ' + failed + ' 条。';
-    status((pause ? '已暂停。' : complete ? '同步完成。' : '已处理本次读到的收藏。') + result);
+    status((stopped ? stopped : pause ? '已暂停。' : complete ? '同步完成。' : '已处理本次读到的收藏。') + result);
   } catch (error) { status(error.message); }
   finally {
     for (const row of rows.values()) row.check.disabled = row.done;
