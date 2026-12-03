@@ -77,7 +77,7 @@ let scanning = false;
 let pause = false;
 
 function status(message) { elements.status.textContent = message; }
-status('在本 Edge 窗口登录' + name + '后即可同步。');
+status('在当前浏览器登录' + name + '后即可同步。');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function controls() {
@@ -168,7 +168,7 @@ async function bridge(path, method, payload, fileName) {
   }
   let response;
   try { response = await fetch(base + path, options); }
-  catch { throw new Error('无法连接桌面归档服务。请在桌面工具中打开 Edge。'); }
+  catch { throw new Error('无法连接桌面归档服务。请从收藏大师打开此平台。'); }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || '本地归档失败。');
   return result;
@@ -276,7 +276,7 @@ async function collectFavorites() {
       await delay(500);
     }
     if (pause) return { entries, complete: false };
-    if (!profile) throw new Error('未找到「' + label + '」入口。请先在这个 Edge 窗口登录' + name + '，再点同步。');
+    if (!profile) throw new Error('未找到「' + label + '」入口。请先在当前浏览器登录' + name + '，再点同步。');
     const current = await chrome.tabs.get(tab.id);
     if (current.url !== profile) await chrome.tabs.update(tab.id, { url: profile });
     await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: profile } });
@@ -292,7 +292,7 @@ async function collectFavorites() {
       const snapshot = await inspectSite(tab.id, 'favorites');
       if (snapshot?.blocked) throw new Error(name + '暂时无法打开收藏页，请在浏览器中确认账号状态后重试。');
       if (!snapshot?.favorites) {
-        if (attempt >= 30) throw new Error('未能打开「' + label + '」，请确认在此 Edge 窗口已登录' + name + '。');
+        if (attempt >= 30) throw new Error('未能打开「' + label + '」，请确认当前浏览器已登录' + name + '。');
         await delay(550);
         continue;
       }
@@ -360,7 +360,7 @@ async function detailFor(note) {
       await delay(500);
     }
     if (found) return finish(found);
-    throw new Error('未能读取原文。请确认 Edge 已登录' + name + '，并且此笔记仍可打开。');
+    throw new Error('未能读取原文。请确认当前浏览器已登录' + name + '，并且此笔记仍可打开。');
   } finally {
     if (tab) {
       playback.delete(tab.id);
@@ -585,7 +585,7 @@ async function showSchedule() {
   const { enabled, waiting, startedAt, nextAt, last, token } = await bridge('/schedule/status', 'POST');
   elements.schedule.checked = enabled;
   const time = value => new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(value);
-  let next = 'Edge 与归档工具运行时检查。';
+  let next = '浏览器和收藏大师运行时检查。';
   if (enabled && Number.isFinite(nextAt)) {
     next = nextAt > Date.now() ? '下次检查约 ' + time(nextAt) + '。' : '定时检查已到点。';
     if (waiting) next = '等待归档页开始检查。' + next;

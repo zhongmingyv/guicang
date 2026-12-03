@@ -4,7 +4,7 @@ const maxAttempts = 3;
 
 // 打不开时本次不归档，下次同步重试；连续 3 次打不开则只保存链接。
 // stopOnVerify：平台要求验证或登录时停止本次同步，不计入次数，避免反复请求。
-export function articleReader({ site, pause = 0, stopOnVerify = false, normalize = article => article }) {
+export function articleReader({ site, pause = 0, stopOnVerify = false, reader = readArticle, world = 'ISOLATED', normalize = article => article }) {
   return async note => {
     let article = null;
     const tab = await chrome.tabs.create({ url: note.source, active: false });
@@ -15,7 +15,7 @@ export function articleReader({ site, pause = 0, stopOnVerify = false, normalize
         if (!current) break;
         if (current.status !== 'complete') continue;
         try {
-          const [answer] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readArticle });
+          const [answer] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, world, func: reader });
           article = answer?.result ?? null;
         } catch { article = null; /* error pages cannot be scripted */ }
         if (article?.article || article?.retry || (article && attempt >= 16)) break;
@@ -25,7 +25,7 @@ export function articleReader({ site, pause = 0, stopOnVerify = false, normalize
     }
     if (pause) await delay(pause + Math.random() * pause);
     const key = 'open-failures:' + note.id;
-    // 知乎、CSDN 的文章页没读到正文，可能是拦截页或已删除，按打不开处理。
+    // 知乎、CSDN、贴吧的页面没读到正文，可能是拦截页或已删除，按打不开处理。
     if (article && !article.retry && !article.unread) {
       await chrome.storage.local.remove(key);
       if (!article.article || !article.markdown) return note;
@@ -33,7 +33,7 @@ export function articleReader({ site, pause = 0, stopOnVerify = false, normalize
         markdown: article.markdown + (article.locked ? '\n\n> 原文有未解锁的内容，这里只保存了可见部分。' : ''), images: article.images };
     }
     if (article?.retry && stopOnVerify) {
-      const error = new Error(site + '要求登录或安全验证，已停止本次同步。请在 Edge 中打开' + site + '完成后再同步。');
+      const error = new Error(site + '要求登录或安全验证，已停止本次同步。请在当前浏览器打开' + site + '完成后再同步。');
       error.stop = true;
       throw error;
     }
@@ -43,7 +43,7 @@ export function articleReader({ site, pause = 0, stopOnVerify = false, normalize
       return { ...note, text: (note.text ? note.text + '\n\n' : '') + '文章连续 ' + failures + ' 次未能打开，仅保存链接。' };
     }
     await chrome.storage.local.set({ [key]: failures });
-    throw new Error((article?.retry ? site + '要求验证，请在 Edge 中打开这篇文章完成验证' : '文章打不开，可能是网络原因') +
+    throw new Error((article?.retry ? site + '要求验证，请在当前浏览器打开这篇文章完成验证' : '文章打不开，可能是网络原因') +
       '（第 ' + failures + ' 次）。下次同步会重试。');
   };
 }
@@ -74,7 +74,7 @@ export function readArticle() {
       '.article-content, .post-content, .entry-content, .markdown-body, #article_content, .Post-RichText')];
     root = candidates.sort((a, b) => text(b).length - text(a).length)[0] ?? null;
   }
-  if (!root || (exact ? !text(root) && !root.querySelector('img') : text(root).length < 80)) return { article: false, unread: zhihu || (csdn && //article/details//.test(location.pathname)) };
+  if (!root || (exact ? !text(root) && !root.querySelector('img') : text(root).length < 80)) return { article: false, unread: zhihu || (csdn && /\/article\/details\//.test(location.pathname)) };
 
   const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'IFRAME', 'SVG', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'FORM',
     'TEMPLATE', 'CANVAS', 'VIDEO', 'AUDIO', 'OBJECT', 'EMBED', 'MPVOICE', 'MPPROFILE', 'MP-COMMON-PROFILE']);

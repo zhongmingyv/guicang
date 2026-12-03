@@ -55,7 +55,7 @@ export function createSchedule(file, openTab) {
       startedAt: pending?.claimedAt ?? null, token: pending?.token ?? null }),
     set(enabled) {
       if (typeof enabled !== 'boolean') throw new Error('自动同步设置无效。');
-      if (!openTab) throw new Error('当前归档服务没有连接 Edge。');
+      if (!openTab) throw new Error('当前归档服务没有连接浏览器。');
       if (state.enabled !== enabled) persist({ enabled, nextAt: enabled ? Date.now() : null });
       return this.status();
     },

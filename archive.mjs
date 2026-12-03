@@ -66,10 +66,6 @@ async function readJson(request) {
 }
 
 function archiveRoot(vault, plugin, create = false) {
-  if (plugin.key === 'xhs') {
-    if (path.basename(vault) === '小红书') return vault;
-    return create ? childFolder(vault, '小红书') : path.join(vault, '小红书');
-  }
   if (!create) return path.join(vault, '收藏大师', plugin.name);
   return childFolder(childFolder(vault, '收藏大师'), plugin.name);
 }
@@ -164,7 +160,7 @@ function markdown(job, time) {
   return { body: lines.join('\n') + '\n', images: pictures.length, video: videos.length > 0 };
 }
 
-export async function startArchive({ plugins, settingsFile, port = archivePort, report = () => {}, openScheduledTab }) {
+export async function startArchive({ plugins, settingsFile, port = archivePort, report = () => {}, resolveOrigin, openScheduledTab }) {
   const jobs = new Map();
   const base = path.dirname(settingsFile);
   const builtin = new Map(plugins.map(plugin => [plugin.id, plugin]));
@@ -192,10 +188,11 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
       response.end(JSON.stringify(data));
     }
     const origin = request.headers.origin;
-    const extension = /^chrome-extension:\/\/([a-p]{32})$/.exec(origin ?? '')?.[1];
-    const plugin = builtin.get(extension) || (extension ? readExternalClients(clientsFile, builtin).find(client => client.id === extension) : null);
+    const chromiumId = /^chrome-extension:\/\/([a-p]{32})$/.exec(origin ?? '')?.[1];
+    const extension = chromiumId ?? resolveOrigin?.(origin);
+    const plugin = builtin.get(extension) || (chromiumId ? readExternalClients(clientsFile, builtin).find(client => client.id === chromiumId) : null);
     if (request.headers.host !== '127.0.0.1:' + server.address()?.port || !plugin) {
-      send(403, { error: '请在收藏大师中接入此 Edge 扩展。' });
+      send(403, { error: '此扩展未接入收藏大师。' });
       return;
     }
     response.setHeader('Access-Control-Allow-Origin', origin);

@@ -25,7 +25,7 @@ async function collect({ status, paused, delay, page }) {
   const current = await chrome.tabs.get(tab.id).catch(() => null);
   if (current) await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: current.url } });
   if (paused()) return { entries, complete: false };
-  if (account?.login === false) throw new Error('请先在这个 Edge 窗口登录 CSDN，再点同步。');
+  if (account?.login === false) throw new Error('请先在当前浏览器登录 CSDN，再点同步。');
   if (!account?.folders) throw new Error('没有读到 CSDN 收藏夹，请稍后重试。');
 
   let complete = true;

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import net from 'node:net';
 import readline from 'node:readline';
@@ -11,7 +12,6 @@ import { extensionId, startArchive } from './archive.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const state = path.join(root, 'state');
-const profile = path.join(state, 'edge-profile');
 const lockPath = path.join(state, 'edge.lock');
 const extension = path.resolve(root, '..', 'resume-capture', 'extension');
 const bundled = [
@@ -20,27 +20,24 @@ const bundled = [
   { key: 'bilibili', name: '哔哩哔哩', tag: '哔哩哔哩', home: 'https://www.bilibili.com/' },
   { key: 'wechat', name: '微信文件传输助手', tag: '微信', home: 'https://filehelper.weixin.qq.com/' },
   { key: 'zhihu', name: '知乎', tag: '知乎', home: 'https://www.zhihu.com/collections/mine' },
-  { key: 'csdn', name: 'CSDN', tag: 'CSDN', home: 'https://i.csdn.net/#/user-center/collection-list?type=1' }
+  { key: 'csdn', name: 'CSDN', tag: 'CSDN', home: 'https://i.csdn.net/#/user-center/collection-list?type=1' },
+  { key: 'tieba', name: '百度贴吧', tag: '百度贴吧', home: 'https://tieba.baidu.com/' }
 ];
-const [edge, version, initialPlatform] = process.argv.slice(2);
-
-// 桌面工具通过标准输入发送「open 平台」，在已打开的 Edge 中显示该平台的窗口。
-const requests = [];
-let showPlatform = null;
+const [argument, version, initialPlatform] = process.argv.slice(2);
+const names = { edge: 'Microsoft Edge', chrome: 'Chrome for Testing', firefox: 'Firefox' };
+const sessions = new Map();
+const pending = new Map();
+const preferredBrowsers = new Map();
+const firefoxOrigins = new Map();
 const commands = readline.createInterface({ input: process.stdin });
-commands.on('line', line => {
-  const key = /^open ([a-z]+)$/.exec(line.trim())?.[1];
-  if (!key) return;
-  if (showPlatform) showPlatform(key).catch(error => report('status', '未能打开平台窗口。' + error.message));
-  else requests.push(key);
-});
+let archive, plugins, locked = false, inputClosed = false, finishing = false;
 
 process.stdout.on('error', error => {
   if (error.code !== 'EPIPE') process.exitCode = 1;
 });
 
-function report(type, message) {
-  if (!process.stdout.destroyed) process.stdout.write(JSON.stringify({ type, message }) + '\n');
+function report(type, message, browser) {
+  if (!process.stdout.destroyed) process.stdout.write(JSON.stringify({ type, message, browser }) + '\n');
 }
 
 function browserBuild(binary) {
@@ -50,7 +47,7 @@ function browserBuild(binary) {
   return result.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? '';
 }
 
-async function matchingDriver() {
+async function matchingDriver(version) {
   if (!/^\d+(?:\.\d+){3}$/.test(version ?? '')) throw new Error('无法识别当前 Edge 版本。');
   const build = version.split('.').slice(0, 3).join('.');
   const previous = path.resolve(root, '..', 'resume-capture', 'edge-runtime', 'driver', 'msedgedriver.exe');
@@ -59,7 +56,7 @@ async function matchingDriver() {
   if (browserBuild(cached) === build) return cached;
   if (browserBuild(previous) === build) return previous;
 
-  report('status', '正在下载与 Edge ' + version + ' 匹配的微软驱动…');
+  report('status', '正在下载与 Edge ' + version + ' 匹配的微软驱动…', 'edge');
   fs.mkdirSync(directory, { recursive: true });
   const platforms = { x64: 'win64', arm64: 'arm64', ia32: 'win32' };
   const platform = platforms[process.arch];
@@ -120,37 +117,54 @@ async function call(base, method, endpoint, parameters, timeout = 25000) {
     body: parameters === undefined ? undefined : JSON.stringify(parameters)
   });
   const { value } = await response.json();
-  if (!response.ok || value?.error) throw new Error(value?.message ?? ('Edge WebDriver HTTP ' + response.status));
+  if (!response.ok || value?.error) throw new Error(value?.message ?? ('WebDriver HTTP ' + response.status));
   return value;
 }
 
-function browserCommand(url, method, params) {
-  const socket = new WebSocket(url);
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => finish(new Error('等待 Edge 响应超时。')), 15000);
-    function finish(error, result) {
-      clearTimeout(timer);
-      socket.close();
-      if (error) reject(error);
-      else resolve(result);
-    }
-    socket.addEventListener('error', () => finish(new Error('无法连接本机 Edge。')), { once: true });
-    socket.addEventListener('open', () => socket.send(JSON.stringify({
-      id: 1, method, params
-    })), { once: true });
-    socket.addEventListener('message', ({ data }) => {
-      const response = JSON.parse(data);
-      if (response.id !== 1) return;
-      if (response.type === 'success') finish(null, response.result);
-      else finish(new Error(response.message ?? 'Edge 未完成操作。'));
-    });
+async function connectBidi(url, timeout = 15000) {
+  const target = new URL(url);
+  if (target.protocol !== 'ws:' || !['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname))
+    throw new Error('浏览器未提供本机扩展安装通道。');
+  const socket = new WebSocket(target);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { socket.close(); reject(new Error('等待浏览器连接超时。')); }, timeout);
+    socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
+    socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('无法连接本机浏览器。')); }, { once: true });
   });
+  let sequence = 0;
+  const responses = new Map();
+  socket.addEventListener('close', () => {
+    for (const reply of responses.values()) reply(null);
+  });
+  socket.addEventListener('message', ({ data }) => {
+    const response = JSON.parse(data);
+    responses.get(response.id)?.(response);
+  });
+  return {
+    close: () => socket.close(),
+    command(method, params = {}) {
+      if (socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error('浏览器已关闭。'));
+      return new Promise((resolve, reject) => {
+        const id = ++sequence;
+        const timer = setTimeout(() => {
+          responses.delete(id);
+          reject(new Error('等待浏览器响应超时。'));
+        }, 15000);
+        responses.set(id, response => {
+          clearTimeout(timer);
+          responses.delete(id);
+          if (response?.type === 'success') resolve(response.result);
+          else reject(new Error(response?.message ?? '浏览器连接已关闭。'));
+        });
+        socket.send(JSON.stringify({ id, method, params }));
+      });
+    }
+  };
 }
 
-async function install(url, source) {
-  const result = await browserCommand(url, 'webExtension.install', { extensionData: { type: 'path', path: source } });
-  if (!/^[a-p]{32}$/.test(result?.extension ?? '')) throw new Error('Edge 未返回扩展 ID。');
-  return result.extension;
+async function install(command, source) {
+  const { extension } = await command('webExtension.install', { extensionData: { type: 'path', path: source } });
+  return extension;
 }
 
 function prepareArchiveExtensions() {
@@ -164,143 +178,274 @@ function prepareArchiveExtensions() {
   });
 }
 
-async function main() {
-  if (!fs.existsSync(edge ?? '')) throw new Error('没有找到 Microsoft Edge。');
-  // 简历扩展在同级的 resume-capture 目录中，缺少时跳过，不影响收藏归档。
-  const withResume = fs.existsSync(path.join(extension, 'manifest.json'));
-  if (!takeLock()) {
-    report('existing', '应用的 Edge 会话正在运行或启动中。');
-    commands.close();
-    process.stdin.destroy();
-    return;
+async function waitForBrowser(process, connect) {
+  let startError;
+  process.once('error', error => { startError = error; });
+  for (let attempt = 0; attempt < 45; attempt++) {
+    if (startError) throw startError;
+    if (process.exitCode !== null) break;
+    const ready = await connect().catch(() => null);
+    if (ready) return ready;
+    await delay(200);
   }
+  throw new Error('浏览器或驱动未能启动。');
+}
 
-  let driver, base, sessionPath, archive;
+async function startChromium(browser, binary, version) {
+  const edge = browser === 'edge';
+  const driverBinary = edge ? await matchingDriver(version) : path.join(
+    path.dirname(path.dirname(binary)), path.basename(path.dirname(binary)).replace(/^chrome-/, 'chromedriver-'), 'chromedriver.exe'
+  );
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const driver = spawn(driverBinary, [`--port=${port}`], { windowsHide: true, stdio: 'ignore' });
+  let sessionPath, bidi;
+  async function close() {
+    bidi?.close();
+    if (sessionPath) await call(base, 'DELETE', sessionPath, undefined, 6000).catch(() => {});
+    if (driver.exitCode === null) driver.kill();
+  }
   try {
-    const plugins = prepareArchiveExtensions();
-    const driverBinary = await matchingDriver();
-    const port = await freePort();
-    base = `http://127.0.0.1:${port}`;
-    driver = spawn(driverBinary, [`--port=${port}`], { windowsHide: true, stdio: 'ignore' });
-    let startError;
-    driver.once('error', error => { startError = error; });
-    let ready = false;
-    for (let attempt = 0; attempt < 30; attempt++) {
-      if (startError) throw startError;
-      if (driver.exitCode !== null) break;
-      try { if ((await call(base, 'GET', '/status', undefined, 800))?.ready) { ready = true; break; } }
-      catch { /* the driver is starting */ }
-      await delay(200);
-    }
-    if (!ready) throw new Error('微软 Edge 驱动未能启动。');
-
-    report('status', '正在打开独立的 Edge 配置…');
+    await waitForBrowser(driver, async () => (await call(base, 'GET', '/status', undefined, 800))?.ready);
     const session = await call(base, 'POST', '/session', { capabilities: { alwaysMatch: {
-      browserName: 'MicrosoftEdge', webSocketUrl: true, 'ms:edgeOptions': {
-        binary: edge,
-        args: ['--user-data-dir=' + profile, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check']
+      browserName: edge ? 'MicrosoftEdge' : 'chrome', webSocketUrl: true,
+      [edge ? 'ms:edgeOptions' : 'goog:chromeOptions']: {
+        binary,
+        args: ['--user-data-dir=' + path.join(state, browser + '-profile'), '--remote-debugging-pipe',
+          '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check']
       }
     } } });
     sessionPath = '/session/' + session.sessionId;
-    const socketUrl = session.capabilities?.webSocketUrl;
-    const socket = socketUrl ? new URL(socketUrl) : null;
-    if (!socket || socket.protocol !== 'ws:' || !['127.0.0.1', 'localhost', '[::1]'].includes(socket.hostname))
-      throw new Error('Edge 未提供本机扩展安装通道。');
-    await call(base, 'POST', sessionPath + '/url', { url: 'edge://extensions/' });
-    const developerMode = await call(base, 'POST', sessionPath + '/execute/async', { args: [], script:
+    bidi = await connectBidi(session.capabilities?.webSocketUrl);
+    const execute = (script, args = []) => call(base, 'POST', sessionPath + '/execute/async', { args, script });
+    await call(base, 'POST', sessionPath + '/url', { url: (edge ? 'edge' : 'chrome') + '://extensions/' });
+    const developerMode = await execute(
       'const done = arguments[arguments.length - 1];' +
       'chrome.developerPrivate.getProfileConfiguration(config => {' +
       'if (config.inDeveloperMode) return done(true);' +
       'chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}, () => done(!chrome.runtime.lastError));});'
-    });
-    if (!developerMode) throw new Error('无法在应用的独立 Edge 配置中启用开发人员模式。');
-    const resumeIds = withResume ? [await install(socketUrl, extension)] : [];
+    );
+    if (!developerMode) throw new Error('无法在独立配置中启用开发人员模式。');
+    const extra = edge && fs.existsSync(path.join(extension, 'manifest.json')) ? [await install(bidi.command, extension)] : [];
     for (const plugin of plugins) {
-      if (await install(socketUrl, plugin.directory) !== plugin.id) throw new Error(plugin.name + '扩展的标识与桌面工具不匹配。');
+      if (await install(bidi.command, plugin.directory) !== plugin.id) throw new Error(plugin.name + '扩展的标识不匹配。');
     }
-    const installed = await call(base, 'POST', sessionPath + '/execute/async', { args: [[...resumeIds, ...plugins.map(plugin => plugin.id)]], script:
+    const installed = await execute(
       'const done = arguments[arguments.length - 1], ids = arguments[0];' +
       'chrome.developerPrivate.getExtensionsInfo({includeDisabled:true,includeTerminated:true}, entries => {' +
-      'done(ids.every(id => entries.some(entry => entry.id === id && entry.state === "ENABLED")));});'
-    });
-    if (!installed) throw new Error('Edge 未确认所有扩展均已启用。');
-    archive = await startArchive({ plugins, settingsFile: path.join(state, 'settings.json'), report,
-      async openScheduledTab(plugin) {
-        const queueUrl = plugin.queue;
-        // Edge 正在关闭时读不到标签页，按未打开处理。
-        const { contexts } = await browserCommand(socketUrl, 'browsingContext.getTree', { maxDepth: 0 }).catch(() => ({ contexts: [] }));
-        const dashboard = contexts.find(tab => tab.url === queueUrl || tab.url.startsWith(queueUrl + '?'));
-        // 没有打开归档页的平台不自动同步，避免在别的平台窗口里弹出它的网页。
-        if (!dashboard) return false;
-        await browserCommand(socketUrl, 'script.evaluate', { target: { context: dashboard.context },
-          expression: "window.dispatchEvent(new Event('archive-schedule-due'))", awaitPromise: false }).catch(() => {});
-        return true;
-      }
-    });
-    // 每个平台一个窗口：归档页加上平台网站，方便登录。已打开时切换到该平台的网站标签页。
-    const command = (method, params) => browserCommand(socketUrl, method, params);
-    const sameSite = (value, home) => {
-      try { return new URL(value).hostname === new URL(home).hostname; } catch { return false; }
-    };
-    showPlatform = async (key, reuse) => {
-      const plugin = plugins.find(candidate => candidate.key === key);
-      if (!plugin) return;
-      const { contexts } = await command('browsingContext.getTree', { maxDepth: 0 });
-      const queue = contexts.find(tab => tab.url === plugin.queue || tab.url.startsWith(plugin.queue + '?'));
-      const page = contexts.find(tab => sameSite(tab.url, plugin.home));
-      if (queue || page) {
-        if (!queue) {
-          const { context } = await command('browsingContext.create', { type: 'tab', referenceContext: page.context, background: true });
-          await command('browsingContext.navigate', { context, url: plugin.queue, wait: 'none' });
-        }
-        await command('browsingContext.activate', { context: (page ?? queue).context });
-        return;
-      }
-      const window = reuse ?? (await command('browsingContext.create', { type: 'window' })).context;
-      await command('browsingContext.navigate', { context: window, url: plugin.queue, wait: 'none' });
-      const { context } = await command('browsingContext.create', { type: 'tab', referenceContext: window });
-      await command('browsingContext.navigate', { context, url: plugin.home, wait: 'none' });
-      await command('browsingContext.activate', { context });
-    };
-    const { contexts: [first] } = await command('browsingContext.getTree', { maxDepth: 0 });
-    const opening = [...new Set([initialPlatform, ...requests.splice(0)].filter(key => plugins.some(plugin => plugin.key === key)))];
-    if (opening.length) {
-      for (const [index, key] of opening.entries()) await showPlatform(key, index === 0 ? first?.context : undefined);
-    } else {
-      await call(base, 'POST', sessionPath + '/url', { url: plugins[0].queue });
-      for (const plugin of plugins.slice(1)) {
-        const tab = await call(base, 'POST', sessionPath + '/window/new', { type: 'tab' });
-        await call(base, 'POST', sessionPath + '/window', { handle: tab.handle });
-        await call(base, 'POST', sessionPath + '/url', { url: plugin.queue });
-      }
-    }
-    for (const key of requests.splice(0)) await showPlatform(key).catch(() => {});
-    report('ready', plugins.map(plugin => plugin.name).join('、') + (withResume ? '和简历扩展已启用。' : '扩展已启用。'));
-
-    for (;;) {
-      await delay(4000);
-      try { if (!(await call(base, 'GET', sessionPath + '/window/handles', undefined, 5000)).length) break; }
-      catch { break; }
-    }
-    report('closed', 'Edge 窗口已关闭，可再次打开。');
-  } finally {
-    showPlatform = null;
-    commands.close();
-    process.stdin.destroy();
-    if (archive) await archive.close();
-    if (sessionPath) {
-      try { await call(base, 'DELETE', sessionPath, undefined, 6000); } catch { /* already closed */ }
-    }
-    if (driver && driver.exitCode === null) driver.kill();
-    if (readLock()?.pid === process.pid) fs.rmSync(lockPath, { force: true });
+      'done(ids.every(id => entries.some(entry => entry.id === id && entry.state === "ENABLED")));});',
+      [[...extra, ...plugins.map(plugin => plugin.id)]]
+    );
+    if (!installed) throw new Error('未确认所有扩展均已启用。');
+    return { command: bidi.command, plugins, close };
+  } catch (error) {
+    await close();
+    throw error;
   }
 }
 
-main().catch(error => {
-  commands.close();
+function firefoxExtensions(profile) {
+  const idsFile = path.join(profile, 'archive-extension-uuids.json');
+  let previous = {};
+  if (fs.existsSync(idsFile)) previous = JSON.parse(fs.readFileSync(idsFile, 'utf8'));
+  // Firefox 的扩展地址使用配置文件中的 UUID，归档服务只接受这些已知地址。
+  const uuids = {};
+  const copies = plugins.map(plugin => {
+    const addon = plugin.key + '@edge-obsidian.local';
+    const uuid = previous[addon] || randomUUID();
+    uuids[addon] = uuid;
+    const directory = path.join(state, 'firefox-extensions', plugin.key);
+    fs.cpSync(plugin.directory, directory, { recursive: true });
+    const manifestFile = path.join(directory, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    delete manifest.key;
+    manifest.browser_specific_settings = { gecko: { id: addon } };
+    fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+    const origin = 'moz-extension://' + uuid;
+    return { ...plugin, addon, directory, origin, queue: origin + '/queue.html' };
+  });
+  fs.writeFileSync(idsFile + '.tmp', JSON.stringify(uuids));
+  fs.renameSync(idsFile + '.tmp', idsFile);
+  fs.writeFileSync(path.join(profile, 'user.js'),
+    'user_pref("extensions.webextensions.uuids", ' + JSON.stringify(JSON.stringify(uuids)) + ');\n' +
+    'user_pref("browser.aboutwelcome.enabled", false);\n' +
+    'user_pref("browser.shell.checkDefaultBrowser", false);\n');
+  return copies;
+}
+
+async function startFirefox(binary) {
+  const profile = path.join(state, 'firefox-profile');
+  fs.mkdirSync(profile, { recursive: true });
+  const copies = firefoxExtensions(profile);
+  const port = await freePort();
+  // 新版 Firefox 需要此开关才能通过 BiDi 打开扩展自己的归档页，只传给工具的独立实例。
+  // Windows 的 firefox.exe 是启动器，默认拉起浏览器后立即退出；-wait-for-browser 让它与浏览器同生命周期。
+  const firefox = spawn(binary, ['-wait-for-browser', '-no-remote', '-profile', profile, `--remote-debugging-port=${port}`, 'about:blank'],
+    { windowsHide: true, stdio: 'ignore', env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' } });
+  let bidi;
+  async function close() {
+    if (bidi) {
+      await bidi.command('browser.close').catch(() => {});
+      bidi.close();
+    }
+    if (firefox.exitCode === null) {
+      for (let attempt = 0; attempt < 10 && firefox.exitCode === null; attempt++) await delay(100);
+      // 只结束启动器会留下浏览器并占用配置，因此结束整个进程树。
+      if (firefox.exitCode === null) spawnSync('taskkill.exe', ['/PID', String(firefox.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    }
+  }
+  try {
+    bidi = await waitForBrowser(firefox, () => connectBidi(`ws://127.0.0.1:${port}/session`, 650));
+    await bidi.command('session.new', { capabilities: {} });
+    for (const plugin of copies) {
+      if (await install(bidi.command, plugin.directory) !== plugin.addon) throw new Error(plugin.name + '扩展的标识不匹配。');
+    }
+    return { command: bidi.command, plugins: copies, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+function isQueue(tab, plugin) {
+  return tab.url === plugin.queue || tab.url.startsWith(plugin.queue + '?');
+}
+
+async function openScheduledTab(plugin) {
+  const preferred = preferredBrowsers.get(plugin.key);
+  const order = new Set([preferred, ...sessions.keys()]);
+  for (const browser of order) {
+    const session = sessions.get(browser);
+    if (!session) continue;
+    const queue = session.plugins.find(candidate => candidate.key === plugin.key);
+    const { contexts } = await session.command('browsingContext.getTree', { maxDepth: 0 }).catch(() => ({ contexts: [] }));
+    const dashboard = contexts.find(tab => isQueue(tab, queue));
+    if (!dashboard) continue;
+    try {
+      await session.command('script.evaluate', { target: { context: dashboard.context },
+        expression: "window.dispatchEvent(new Event('archive-schedule-due'))", awaitPromise: false });
+      return true;
+    } catch { /* the tab may have closed while dispatching */ }
+  }
+  return false;
+}
+
+async function showPlatform(browser, session, key) {
+  const { command, plugins } = session;
+  const { contexts } = await command('browsingContext.getTree', { maxDepth: 0 });
+  let first = !session.opened ? contexts[0]?.context : undefined;
+  function navigate(context, url) {
+    return command('browsingContext.navigate', { context, url, wait: 'none' });
+  }
+  if (!key) {
+    for (const plugin of plugins) {
+      if (contexts.some(tab => isQueue(tab, plugin))) continue;
+      const context = first ?? (await command('browsingContext.create', { type: 'tab', background: true })).context;
+      first = undefined;
+      await navigate(context, plugin.queue);
+    }
+    session.opened = true;
+    return;
+  }
+
+  const plugin = plugins.find(candidate => candidate.key === key);
+  const queue = contexts.find(tab => isQueue(tab, plugin));
+  const page = contexts.find(tab => {
+    try { return new URL(tab.url).hostname === new URL(plugin.home).hostname; } catch { return false; }
+  });
+  if (queue || page) {
+    if (!queue) {
+      const tab = await command('browsingContext.create', { type: 'tab', referenceContext: page.context, background: true });
+      await navigate(tab.context, plugin.queue);
+    }
+    await command('browsingContext.activate', { context: (page ?? queue).context });
+  } else {
+    const window = first ?? (await command('browsingContext.create', { type: 'window' })).context;
+    await navigate(window, plugin.queue);
+    const tab = await command('browsingContext.create', { type: 'tab', referenceContext: window });
+    await navigate(tab.context, plugin.home);
+    await command('browsingContext.activate', { context: tab.context });
+  }
+  session.opened = true;
+  preferredBrowsers.set(key, browser);
+}
+
+async function finishIfIdle() {
+  if (!inputClosed || pending.size || sessions.size || finishing) return;
+  finishing = true;
+  if (archive) await (await archive.catch(() => null))?.close();
+  if (locked && readLock()?.pid === process.pid) fs.rmSync(lockPath, { force: true });
   process.stdin.destroy();
-  report('error', error.name === 'TimeoutError'
-    ? '等待 Edge 响应超时。如果已有独立 Edge 窗口，请关闭后重试。'
-    : 'Edge 启动失败。' + error.message.split('\n')[0]);
-  process.exitCode = 1;
+}
+
+async function watchSession(browser, session) {
+  for (;;) {
+    await delay(2500);
+    const { contexts } = await session.command('browsingContext.getTree', { maxDepth: 0 }).catch(() => ({ contexts: [] }));
+    if (!contexts.length) break;
+  }
+  session.closing = session.close();
+  await session.closing;
+  if (sessions.get(browser) === session) sessions.delete(browser);
+  if (browser === 'firefox') for (const plugin of session.plugins) firefoxOrigins.delete(plugin.origin);
+  report('closed', names[browser] + ' 窗口已关闭，可再次打开。', browser);
+  await finishIfIdle();
+}
+
+async function launch({ browser, binary, version, platform }) {
+  if (!fs.existsSync(binary ?? '')) throw new Error('没有找到浏览器程序。');
+  if (!locked) {
+    if (!takeLock()) throw new Error('上一收藏大师会话仍在运行，请先关闭它的浏览器窗口。');
+    locked = true;
+  }
+  plugins ??= prepareArchiveExtensions();
+  let session = sessions.get(browser);
+  if (session?.closing) {
+    await session.closing;
+    session = null;
+  }
+  if (!session) {
+    report('status', '正在准备 ' + names[browser] + ' 的扩展…', browser);
+    session = browser === 'firefox' ? await startFirefox(binary) : await startChromium(browser, binary, version);
+    if (!archive) {
+      archive = startArchive({ plugins, settingsFile: path.join(state, 'settings.json'), report,
+        resolveOrigin: origin => firefoxOrigins.get(origin), openScheduledTab });
+      archive.catch(() => { archive = null; });
+    }
+    try { await archive; }
+    catch (error) { await session.close(); throw error; }
+    sessions.set(browser, session);
+    if (browser === 'firefox') for (const plugin of session.plugins) firefoxOrigins.set(plugin.origin, plugin.id);
+    watchSession(browser, session).catch(error => report('error', names[browser] + '：' + error.message, browser));
+  }
+  await showPlatform(browser, session, platform);
+  report('ready', names[browser] + ' 的收藏扩展已启用。', browser);
+}
+
+function enqueue(request) {
+  const { browser, platform } = request;
+  if (!Object.hasOwn(names, browser) || (platform && !bundled.some(plugin => plugin.key === platform))) return;
+  const task = (pending.get(browser) ?? Promise.resolve()).then(() => launch(request)).catch(error => {
+    report('error', names[browser] + ' 启动未完成。' + error.message.split('\n')[0], browser);
+    if (argument !== '--desktop') process.exitCode = 1;
+  }).finally(() => {
+    if (pending.get(browser) === task) pending.delete(browser);
+    return finishIfIdle();
+  });
+  pending.set(browser, task);
+}
+
+commands.on('line', line => {
+  if (argument === '--desktop') {
+    try { enqueue(JSON.parse(Buffer.from(line.trim(), 'base64').toString('utf8'))); }
+    catch { report('error', '未能读取浏览器启动请求。'); }
+    return;
+  }
+  const platform = /^open ([a-z]+)$/.exec(line.trim())?.[1];
+  if (platform) enqueue({ browser: 'edge', binary: argument, version, platform });
 });
+commands.on('close', () => {
+  inputClosed = true;
+  finishIfIdle().catch(console.error);
+});
+if (argument !== '--desktop') enqueue({ browser: 'edge', binary: argument, version, platform: initialPlatform });

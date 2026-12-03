@@ -31,7 +31,7 @@ async function collect({ status, paused, delay, page }) {
     status('正在查找你的知乎收藏夹…');
     const me = await open(home, { type: 'me' }, result => result.login);
     if (paused()) return { entries, complete: false };
-    if (!me?.login) throw new Error('请先在这个 Edge 窗口登录知乎，再点同步。');
+    if (!me?.login) throw new Error('请先在当前浏览器登录知乎，再点同步。');
 
     let folders = [], complete = true;
     for (let offset = 0; me.token && !paused() && offset < 2000; offset += 20) {
