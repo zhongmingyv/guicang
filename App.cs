@@ -60,7 +60,8 @@ namespace EdgeObsidian
             new[] { "xhs", "小红书" }, new[] { "douyin", "抖音" },
             new[] { "bilibili", "哔哩哔哩" }, new[] { "wechat", "微信文件传输助手" },
             new[] { "zhihu", "知乎" }, new[] { "csdn", "CSDN" },
-            new[] { "tieba", "百度贴吧" }
+            new[] { "tieba", "百度贴吧" }, new[] { "qzone", "QQ空间" },
+            new[] { "weibo", "微博" }
         };
         private static readonly string[][] Browsers = {
             new[] { "edge", "Microsoft Edge" }, new[] { "chrome", "Chrome for Testing" }, new[] { "firefox", "Firefox" }

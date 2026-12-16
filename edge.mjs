@@ -21,7 +21,9 @@ const bundled = [
   { key: 'wechat', name: '微信文件传输助手', tag: '微信', home: 'https://filehelper.weixin.qq.com/' },
   { key: 'zhihu', name: '知乎', tag: '知乎', home: 'https://www.zhihu.com/collections/mine' },
   { key: 'csdn', name: 'CSDN', tag: 'CSDN', home: 'https://i.csdn.net/#/user-center/collection-list?type=1' },
-  { key: 'tieba', name: '百度贴吧', tag: '百度贴吧', home: 'https://tieba.baidu.com/' }
+  { key: 'tieba', name: '百度贴吧', tag: '百度贴吧', home: 'https://tieba.baidu.com/' },
+  { key: 'qzone', name: 'QQ空间', tag: 'QQ空间', home: 'https://user.qzone.qq.com/', assets: ['profile.js'] },
+  { key: 'weibo', name: '微博', tag: '微博', home: 'https://weibo.com/', assets: ['profile.js'] }
 ];
 const [argument, version, initialPlatform] = process.argv.slice(2);
 const names = { edge: 'Microsoft Edge', chrome: 'Chrome for Testing', firefox: 'Firefox' };
@@ -171,7 +173,7 @@ function prepareArchiveExtensions() {
   const shared = path.join(root, 'extension-common');
   return bundled.map(plugin => {
     const directory = path.join(root, plugin.key + '-extension');
-    for (const asset of ['queue.html', 'queue.css', 'queue.js', 'launch.html', 'launch.js', 'article.js'])
+    for (const asset of ['queue.html', 'queue.css', 'queue.js', 'launch.html', 'launch.js', 'article.js', ...(plugin.assets ?? [])])
       fs.copyFileSync(path.join(shared, asset), path.join(directory, asset));
     const id = extensionId(path.join(directory, 'manifest.json'));
     return { ...plugin, directory, id, queue: 'chrome-extension://' + id + '/queue.html' };
