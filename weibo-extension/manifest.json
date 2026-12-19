@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "归仓 · 微博",
+  "version": "1.0.0",
+  "description": "按微博 UID 归档公开图文，或保存我的收藏和我发布的微博、头条文章及图片。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA51Hm5oN73KZCqcLr7LtnJEvNnDB5GtMEF30fUNUc+oqRXFJxQRCiDOpdpKMHTjIN9ucFDaOMx17ayH030bSuaqyKgYVrmMFfaulEsU2IDwxUdZ8P2aJTKY0b/gd/51RJDvsp6DNwOMJvkPsx3zkMtuOA6YH91xFQiosKiwt2BZacaP/ntedtFAlij1/tc3EnmR3SOH4K+LLm4ulRw0Fq47djm7GsMZ405oEaL62t3BylhimDIjRX3LvfrpDJe9ISE1XtFLwLTdbEh9xz8dJwK13GgxvU2dANsTcgcqoSI6k3Ht13FwyrqJIWEslsgyyjqARVzgO+esHA6uVt2154IwIDAQAB",
+  "permissions": [
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://weibo.com/*",
+    "https://card.weibo.com/*",
+    "https://*.sinaimg.cn/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "同步微博到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

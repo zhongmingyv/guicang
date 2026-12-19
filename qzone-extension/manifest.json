@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "归仓 · QQ空间",
+  "version": "1.0.0",
+  "description": "将指定 QQ 号的公开内容、我的收藏或我发布的说说、日志和照片保存到笔记库。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvsljzxPFfKPLDflKd05s62uaj3yFA9kr9sS5fHxysUped/AE8wfK3LZ+0947MbE4bz2ZgRhYMoaFzIfOgol/pcIPqXDFe6Zggfr0Vi6ocC33MkePXHT5BOV7iYPsd640z1qn5f08Kjz/jjjyxCUKFCnY0uwU2yA/SMZOBkqKUcgIIgSOcfz3jkVsOlSa1OrSiI7IuXM0gHLn8F/3sBu55BzZYdcOQv8zc5P65jZD5768mdOC35qqDTooNOyNixSQ8NuiHwsopK/25sg4Zhl1RZ7D36Dyzob7OGayL/iVTxa+IjGKEaSH+MnS8AjFccqvLjQ/hGtXn926wFQ9bjayPQIDAQAB",
+  "permissions": [
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://user.qzone.qq.com/*",
+    "https://qzone.qq.com/*",
+    "https://*.qpic.cn/*",
+    "https://*.photo.qq.com/*",
+    "https://*.photo.store.qq.com/*",
+    "https://*.qzonestyle.gtimg.cn/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "同步 QQ空间到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

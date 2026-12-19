@@ -58,6 +58,8 @@ Source: "yinxiang-extension\*"; DestDir: "{app}\yinxiang-extension"; Flags: igno
 Source: "youdao-extension\*"; DestDir: "{app}\youdao-extension"; Flags: ignoreversion recursesubdirs; Excludes: "zz-*"
 Source: "yuque-extension\*"; DestDir: "{app}\yuque-extension"; Flags: ignoreversion recursesubdirs; Excludes: "zz-*"
 Source: "zhihu-extension\*"; DestDir: "{app}\zhihu-extension"; Flags: ignoreversion recursesubdirs; Excludes: "zz-*"
+Source: "qzone-extension\*"; DestDir: "{app}\qzone-extension"; Flags: ignoreversion recursesubdirs; Excludes: "zz-*"
+Source: "weibo-extension\*"; DestDir: "{app}\weibo-extension"; Flags: ignoreversion recursesubdirs; Excludes: "zz-*"
 Source: "{#NodeDir}\node.exe"; DestDir: "{app}\node"; Flags: ignoreversion
 
 [Icons]

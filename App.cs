@@ -64,7 +64,8 @@ namespace EdgeObsidian
             new[] { "zhihu", "知乎" }, new[] { "csdn", "CSDN" },
             new[] { "tieba", "百度贴吧" }, new[] { "toutiao", "今日头条" },
             new[] { "yuque", "语雀" }, new[] { "yinxiang", "印象笔记" },
-            new[] { "youdao", "有道云笔记" }, new[] { "bookmarks", "浏览器书签" }
+            new[] { "youdao", "有道云笔记" }, new[] { "qzone", "QQ空间" },
+            new[] { "weibo", "微博" }, new[] { "bookmarks", "浏览器书签" }
         };
         private static readonly string[][] Browsers = {
             new[] { "edge", "Microsoft Edge", "https://www.microsoft.com/zh-cn/edge/download" },

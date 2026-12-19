@@ -23,7 +23,9 @@ const bundled = [
   { key: 'toutiao', name: '今日头条', tag: '今日头条', home: 'https://www.toutiao.com/' },
   { key: 'yuque', name: '语雀', tag: '语雀', home: 'https://www.yuque.com/dashboard' },
   { key: 'yinxiang', name: '印象笔记', tag: '印象笔记', home: 'https://web.yinxiang.com/' },
-  { key: 'youdao', name: '有道云笔记', tag: '有道云笔记', home: 'https://note.youdao.com/web/' }
+  { key: 'youdao', name: '有道云笔记', tag: '有道云笔记', home: 'https://note.youdao.com/web/' },
+  { key: 'qzone', name: 'QQ空间', tag: 'QQ空间', home: 'https://user.qzone.qq.com/', assets: ['profile.js'] },
+  { key: 'weibo', name: '微博', tag: '微博', home: 'https://weibo.com/', assets: ['profile.js'] }
 ];
 const [argument, version, initialPlatform] = process.argv.slice(2);
 const names = { edge: 'Microsoft Edge', chrome: 'Chrome for Testing', firefox: 'Firefox', qq: 'QQ浏览器' };
@@ -136,7 +138,8 @@ function prepareArchiveExtensions() {
   const shared = path.join(root, 'extension-common');
   return bundled.map(plugin => {
     const directory = path.join(root, plugin.key + '-extension');
-    for (const asset of ['queue.html', 'queue.css', 'queue.js', 'launch.html', 'launch.js', 'article.js', 'markdown.js', 'icon16.png', 'icon32.png', 'icon48.png', 'icon128.png'])
+    for (const asset of ['queue.html', 'queue.css', 'queue.js', 'launch.html', 'launch.js', 'article.js', 'markdown.js',
+      'icon16.png', 'icon32.png', 'icon48.png', 'icon128.png', ...(plugin.assets ?? [])])
       fs.copyFileSync(path.join(shared, asset), path.join(directory, asset));
     const id = extensionId(path.join(directory, 'manifest.json'));
     return { ...plugin, directory, id, queue: 'chrome-extension://' + id + '/queue.html' };
