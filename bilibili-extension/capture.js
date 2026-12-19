@@ -38,16 +38,18 @@ export function inspectPage(action) {
     try {
       const url = new URL(value, location.href);
       if (url.origin !== www) return null;
-      const direct = /^\/video\/(BV[a-z0-9]{10}|av\d+)(?:\/|$)/i.exec(url.pathname)?.[1];
-      const playlist = /^\/(?:list|medialist\/play)\/ml\d+(?:\/|$)/i.test(url.pathname) && url.searchParams.get('bvid');
+      // B 站会按浏览器语言跳转到带语言前缀的地址，如 /zh-Hans/video/BV…，匹配前先去掉。
+      const pathname = url.pathname.replace(/^\/[a-z]{2}(?:-[A-Za-z]{2,4})?(?=\/)/i, '');
+      const direct = /^\/video\/(BV[a-z0-9]{10}|av\d+)(?:\/|$)/i.exec(pathname)?.[1];
+      const playlist = /^\/(?:list|medialist\/play)\/ml\d+(?:\/|$)/i.test(pathname) && url.searchParams.get('bvid');
       const video = direct || (/^BV[a-z0-9]{10}$/i.test(playlist ?? '') ? playlist : null);
       if (video) {
         const id = video.slice(0, 2).toUpperCase() === 'BV' ? 'BV' + video.slice(2) : video.toLowerCase();
         return { id, url: www + '/video/' + id, video: true };
       }
-      const article = /^\/read\/(cv\d+)(?:\/|$)/i.exec(url.pathname)?.[1]?.toLowerCase();
+      const article = /^\/read\/(cv\d+)(?:\/|$)/i.exec(pathname)?.[1]?.toLowerCase();
       if (article) return { id: article, url: www + '/read/' + article, video: false };
-      const opus = /^\/opus\/(\d+)(?:\/|$)/.exec(url.pathname)?.[1];
+      const opus = /^\/opus\/(\d+)(?:\/|$)/.exec(pathname)?.[1];
       return opus ? { id: 'opus-' + opus, url: www + '/opus/' + opus, video: false } : null;
     } catch { return null; }
   };
@@ -170,17 +172,36 @@ export function readPlayback(id) {
 }
 
 export async function readMedia(action, slot, value, limit) {
-  if (location.origin !== 'https://www.bilibili.com' || !/^\/video\//.test(location.pathname)) return null;
+  if (location.origin !== 'https://www.bilibili.com' || !/^(?:\/[a-z]{2}(?:-[A-Za-z]{2,4})?)?\/video\//i.test(location.pathname)) return null;
   const transfers = globalThis.__collectionMasterMedia ??= new Map();
   if (action === 'open') {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' || url.username || url.password ||
-      !(/(^|\.)(bilivideo\.com|bilivideo\.cn)$/.test(url.hostname) || url.hostname === 'upos-hz-mirrorakam.akamaized.net')) return false;
-    const response = await fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(100000) });
+    const allowed = candidate => {
+      try {
+        const url = new URL(candidate);
+        return url.protocol === 'https:' && !url.username && !url.password &&
+          (/(^|\.)(bilivideo\.com|bilivideo\.cn)$/.test(url.hostname) || url.hostname === 'upos-hz-mirrorakam.akamaized.net') ? url : null;
+      } catch { return null; }
+    };
+    if (!allowed(value)) return false;
+    // 主地址偶尔被 CDN 拒绝（Akamai 镜像会对部分轨道返回 403），依次改用页面播放信息里的备用地址。
+    const data = window.__playinfo__?.data ?? window.__playinfo__?.result;
+    const stream = [...(data?.dash?.video || []), ...(data?.dash?.audio || [])]
+      .find(item => (item.baseUrl || item.base_url) === value);
+    const candidates = [value, ...(stream?.backupUrl || stream?.backup_url || [])].map(allowed).filter(Boolean);
+    let response = null;
+    for (const url of candidates) {
+      // B 站 CDN 拒绝不带 Range 的请求（403 或 567），Akamai 镜像还要求写明结束位置。按大小上限请求：
+      // 文件不超过上限时返回 206 和完整的 Content-Range；超过时只返回一部分，下面的检查会拒绝。
+      const attempt = await fetch(url, { credentials: 'omit', redirect: 'error', headers: { Range: 'bytes=0-' + (limit - 1) },
+        signal: AbortSignal.timeout(100000) }).catch(() => null);
+      if (attempt?.ok && attempt.body) { response = attempt; break; }
+      await attempt?.body?.cancel();
+    }
+    if (!response) return false;
     const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') || '');
-    if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit ||
+    if (Number(response.headers.get('content-length')) > limit ||
         (response.status === 206 && (!range || Number(range[1]) + 1 !== Number(range[2])))) {
-      await response.body?.cancel();
+      await response.body.cancel();
       return false;
     }
     transfers.set(slot, { reader: response.body.getReader(), size: 0, limit });

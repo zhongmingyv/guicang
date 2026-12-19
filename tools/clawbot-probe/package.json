@@ -1,0 +1,9 @@
+{
+  "name": "clawbot-probe",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "qrcode": "1.5.4",
+    "silk-wasm": "^3.7.1"
+  }
+}

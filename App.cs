@@ -44,7 +44,7 @@ namespace EdgeObsidian
         }
     }
 
-    internal sealed class MainWindow : Form
+    internal sealed partial class MainWindow : Form
     {
         private static readonly Color Ink = Color.FromArgb(26, 28, 51);
         private static readonly Color Muted = Color.FromArgb(80, 87, 111);
@@ -91,18 +91,20 @@ namespace EdgeObsidian
             if (!Browsers.Any(choice => choice[0] == settings.Browser)) settings.Browser = "edge";
             Text = "归仓";
             StartPosition = FormStartPosition.CenterScreen;
-            // 平台按钮每行 3 个，每多一行窗口加高 44。
+            // 平台按钮每行 3 个，每多一行窗口加高 44；「绑定 Bot」一栏高 BotCardHeight。
             int extra = ((Platforms.Length + 2) / 3 - 3) * 44;
-            ClientSize = new Size(720, 610 + extra);
-            MinimumSize = new Size(680, 615 + extra);
+            const int BotCardHeight = 126;
+            ClientSize = new Size(720, 610 + BotCardHeight + extra);
+            MinimumSize = new Size(680, 615 + BotCardHeight + extra);
             BackColor = Color.FromArgb(243, 244, 249);
             ForeColor = Ink;
             Font = new Font("Microsoft YaHei UI", 9F);
             AutoScaleMode = AutoScaleMode.Dpi;
 
-            var layout = Grid(1, 4);
+            var layout = Grid(1, 5);
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 94));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 136));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, BotCardHeight));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 256 + extra));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(layout);
@@ -133,6 +135,7 @@ namespace EdgeObsidian
             destination.Controls.Add(vaultStatus, 0, 2);
             destination.SetColumnSpan(vaultStatus, 2);
             layout.Controls.Add(destination, 0, 1);
+            layout.Controls.Add(BuildBotCard(), 0, 2);
 
             const int columns = 3;
             int rows = (Platforms.Length + columns - 1) / columns;
@@ -198,7 +201,7 @@ namespace EdgeObsidian
             }
             browser.Controls.Add(browserStatus, 0, rows + 2);
             browser.SetColumnSpan(browserStatus, columns);
-            layout.Controls.Add(browser, 0, 2);
+            layout.Controls.Add(browser, 0, 3);
 
             var footer = Grid(2, 3);
             footer.Margin = new Padding(33, 0, 24, 12);
@@ -229,7 +232,7 @@ namespace EdgeObsidian
             website.Margin = new Padding(8, 6, 0, 6);
             website.Click += delegate { OpenUrl(Website); };
             footer.Controls.Add(website, 1, 2);
-            layout.Controls.Add(footer, 0, 3);
+            layout.Controls.Add(footer, 0, 4);
 
             var openMenu = new ContextMenuStrip();
             openMenu.Items.Add("用 Obsidian 打开", null, delegate { OpenVaultWith("obsidian"); });
@@ -244,6 +247,8 @@ namespace EdgeObsidian
                 else if (!settings.ArchiveInitialized) OpenPlatform(settings.Browser, null);
                 // 书签清单只在内容变化时改写，启动时顺便同步一次。
                 SyncBookmarks(false);
+                // 已绑定 ClawBot 时随归仓启动开始收消息。
+                if (clawbotBound) StartClawbot();
             };
             // 安装版每次启动稍等片刻都检查一次更新（不受 24 小时限制）；之后每小时看一次是否已满 24 小时。
             if (Updater.Installed(root))
@@ -370,9 +375,10 @@ namespace EdgeObsidian
                         SetBrowserStatus("无法启动安装程序：" + error.Message, ErrorColor);
                         return;
                     }
-                    // 先结束浏览器启动工具（它使用安装目录里的 node.exe），再退出，让安装程序替换文件。
+                    // 先结束浏览器启动工具和 ClawBot（它们使用安装目录里的 node.exe），再退出，让安装程序替换文件。
                     try { if (browserWorker != null && !browserWorker.HasExited) browserWorker.Kill(); }
                     catch (Exception) { /* 安装程序会再关闭占用文件的程序 */ }
+                    StopClawbot();
                     exiting = true;
                     Close();
                 });
@@ -425,6 +431,7 @@ namespace EdgeObsidian
             };
             FormClosed += delegate
             {
+                StopClawbot();
                 tray.Visible = false;
                 tray.Dispose();
                 if (showWait != null) showWait.Unregister(null);
@@ -671,7 +678,8 @@ namespace EdgeObsidian
             catch (Exception) { SetVaultStatus("Windows 未能打开 " + url, ErrorColor); }
         }
 
-        private void OpenPlatform(string browser, string platform)
+        // background：ClawBot 转来链接时在后台打开对应平台的归档页，不切换窗口。
+        private void OpenPlatform(string browser, string platform, bool background = false)
         {
             try
             {
@@ -682,7 +690,7 @@ namespace EdgeObsidian
                     SetBrowserStatus(browser == "chrome" ? "还没有安装 Chrome for Testing，请点它的「点击下载」。" : "没有找到 " + name + "。", ErrorColor);
                     return;
                 }
-                SetBrowserStatus("正在打开 " + name + "…", Muted);
+                if (!background) SetBrowserStatus("正在打开 " + name + "…", Muted);
                 if (browserWorker == null || browserWorker.HasExited)
                 {
                     if (browserWorker != null) browserWorker.Dispose();
@@ -723,7 +731,7 @@ namespace EdgeObsidian
                     worker.BeginErrorReadLine();
                 }
                 var command = new JavaScriptSerializer().Serialize(new {
-                    browser, platform, binary, version = browser == "edge" ? FileVersionInfo.GetVersionInfo(binary).ProductVersion : ""
+                    browser, platform, binary, version = browser == "edge" ? FileVersionInfo.GetVersionInfo(binary).ProductVersion : "", background
                 });
                 var input = browserWorker.StandardInput;
                 input.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(command)));

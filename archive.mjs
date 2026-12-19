@@ -187,9 +187,78 @@ function markdown(job, time) {
   return { body: lines.join('\n') + '\n', images: pictures.length, video: videos.length > 0 };
 }
 
+// ClawBot 抓全文任务：每个任务是 clips 目录里的 <编号>.json，处理结果写成 <编号>.result.json 交回 clawbot.mjs 回复微信。
+// 领取后 15 分钟内不再分给其他归档页；归仓或浏览器中途关闭时，下次打开会重新领取。
+function clipQueue(directory) {
+  const claims = new Map();
+  const valid = id => typeof id === 'string' && /^[\w-]{1,80}$/.test(id);
+  const read = id => { try { return JSON.parse(fs.readFileSync(path.join(directory, id + '.json'), 'utf8')); } catch { return null; } };
+  return {
+    next(plugin) {
+      if (!fs.existsSync(directory)) return null;
+      for (const name of fs.readdirSync(directory).filter(file => /^[\w-]+\.json$/.test(file) && !file.endsWith('.result.json'))) {
+        const id = name.slice(0, -5);
+        if (Date.now() - (claims.get(id) ?? 0) < 15 * 60 * 1000) continue;
+        const task = read(id);
+        if (task?.plugin !== plugin.key) continue;
+        claims.set(id, Date.now());
+        return { token: id, url: task.url, mode: task.mode, video: task.video === true, noteId: task.noteId, title: task.title };
+      }
+      return null;
+    },
+    claimed(id, plugin) {
+      if (!valid(id) || !claims.has(id)) return null;
+      const task = read(id);
+      return task?.plugin === plugin.key ? task : null;
+    },
+    // 第一次失败时放回队列重试一次：页面加载慢、CDN 偶发拒绝时常常第二次就能读到。
+    retry(id) {
+      const task = read(id);
+      if (!task || task.retried) return false;
+      const file = path.join(directory, id + '.json');
+      fs.writeFileSync(file + '.tmp', JSON.stringify({ ...task, retried: true }));
+      fs.renameSync(file + '.tmp', file);
+      claims.delete(id);
+      return true;
+    },
+    finish(id, result) {
+      if (!valid(id)) return;
+      claims.delete(id);
+      const task = read(id);
+      if (!task) return;
+      const file = path.join(directory, id + '.result.json');
+      fs.writeFileSync(file + '.tmp', JSON.stringify({ ...result, id, toUser: task.toUser, contextToken: task.contextToken }));
+      fs.renameSync(file + '.tmp', file);
+      fs.rmSync(path.join(directory, id + '.json'), { force: true });
+    }
+  };
+}
+
+// 全文写回 ClawBot 笔记：用插件读到的标题、正文和附件重写笔记，来源记为 ClawBot，原来收到的消息附在最后。
+function clipNote(generated, job) {
+  let previous = '';
+  try { previous = fs.readFileSync(job.target, 'utf8'); } catch { /* 用户删掉了原笔记时照样写入全文 */ }
+  previous = previous.replace(/\r\n?/g, '\n');
+  const received = /^received:\s*(.+)$/m.exec(previous)?.[1] ?? JSON.stringify(job.clip.created ?? new Date().toISOString());
+  const original = previous.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/^\s*# .*\n/, '').trim();
+  const [, front, rest] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(generated);
+  const lines = [];
+  for (const line of front.split('\n')) {
+    if (line.startsWith('source_key:')) continue;
+    if (line.startsWith('source_plugin:')) {
+      lines.push('source_plugin: "ClawBot"', 'clip_plugin: ' + JSON.stringify(job.plugin.name), 'received: ' + received);
+      continue;
+    }
+    lines.push(line);
+    if (line === 'tags:') lines.push('  - "ClawBot"');
+  }
+  return '---\n' + lines.join('\n') + '\n---\n' + rest.trimEnd() + '\n\n---\n\n## ClawBot 收到的消息\n\n' + original + '\n';
+}
+
 export async function startArchive({ plugins, settingsFile, port = archivePort, report = () => {}, resolveOrigin, openScheduledTab }) {
   const jobs = new Map();
   const base = path.dirname(settingsFile);
+  const clips = clipQueue(path.join(base, 'clawbot', 'clips'));
   const builtin = new Map(plugins.map(plugin => [plugin.id, plugin]));
   const clientsFile = path.join(base, 'clients.json');
   const history = createHistory(path.join(base, 'archive.sqlite'), archiveRoot);
@@ -293,6 +362,38 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
         send(200, { token });
         return;
       }
+      // ClawBot 转来的单个链接：clawbot.mjs 把任务写在 state/clawbot/clips，对应平台的归档页来领取，读完原文后补进 ClawBot 笔记。
+      if (request.method === 'POST' && request.url === '/clip/next') {
+        send(200, { task: clips.next(plugin) });
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/clip/fail') {
+        const { token, error } = await readJson(request);
+        if (clips.claimed(token, plugin) && !clips.retry(token))
+          clips.finish(token, { ok: false, error: typeof error === 'string' && error.trim() ? error.trim().slice(0, 300) : '原文读取失败' });
+        send(200, { done: true });
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/clip/start') {
+        const input = await readJson(request);
+        const task = clips.claimed(input.token, plugin);
+        if (!task) { send(404, { error: '这个 ClawBot 任务已经处理过或已失效。' }); return; }
+        const note = metadata({ ...input, id: archiveId.test(input.id ?? '') ? input.id : task.noteId }, plugin);
+        const vault = selectedVault(settingsFile);
+        let taskVault = '';
+        try { taskVault = fs.realpathSync(task.vault); } catch { /* 原笔记库已不存在 */ }
+        if (taskVault.toLowerCase() !== vault.root.toLowerCase()) throw new Error('归仓已切换笔记库，这个链接不再补全文。');
+        const notes = path.dirname(task.notePath), attachments = childFolder(childFolder(vault.root, 'ClawBot'), '附件');
+        if (jobs.size >= 30) throw new Error('归档队列已满，请稍后重试。');
+        let folder = task.id + '-全文';
+        for (let index = 2; fs.existsSync(path.join(attachments, folder)); index++) folder = task.id + '-全文-' + index;
+        const token = crypto.randomUUID();
+        const staged = fs.mkdtempSync(path.join(attachments, '.pending-'));
+        jobs.set(token, { vault, plugin, note: { ...note, folder: [] }, notes, attachments, staged, files: [], tracks: new Map(),
+          folder, target: task.notePath, clip: task, updated: Date.now() });
+        send(200, { token });
+        return;
+      }
       const match = /^\/archive\/([a-f0-9-]{36})\/(media|finish|video-track|audio-track|mux)$/.exec(request.url);
       const token = match?.[1];
       const job = jobs.get(token);
@@ -357,6 +458,42 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
       if (match[2] === 'finish' && request.method === 'DELETE') {
         release(token, job);
         send(200, { cancelled: true });
+        return;
+      }
+      if (match[2] === 'finish' && request.method === 'POST' && job.clip) {
+        if (/^application\/json\b/.test(request.headers['content-type'] ?? '')) {
+          const { body } = await readJson(request);
+          if (typeof body === 'string' && body.trim()) job.body = body.replace(/\r\n?/g, '\n').trim().slice(0, 500000);
+        }
+        for (const file of job.tracks.values()) fs.rmSync(file, { force: true });
+        job.tracks.clear();
+        const output = markdown(job, Date.now());
+        const destination = path.join(job.attachments, job.folder);
+        const temporary = job.target + '.' + token + '.tmp';
+        // 文件名换成原文标题，编号不变。
+        const name = job.note.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 75)
+          .replace(/^[. ]+|[. ]+$/g, '') || 'ClawBot';
+        const renamed = path.join(job.notes, name + ' - ' + job.clip.id + '.md');
+        let moved = false;
+        try {
+          fs.writeFileSync(temporary, clipNote(output.body, job), { flag: 'wx' });
+          if (job.files.length) {
+            fs.renameSync(job.staged, destination);
+            moved = true;
+          }
+          fs.renameSync(temporary, renamed);
+          if (renamed.toLowerCase() !== job.target.toLowerCase()) fs.rmSync(job.target, { force: true });
+        } catch (error) {
+          if (moved) discard(destination, job.attachments);
+          throw error;
+        } finally {
+          fs.rmSync(temporary, { force: true });
+          release(token, job);
+        }
+        clips.finish(job.clip.id, { ok: true, title: job.note.title, images: output.images, expectedImages: Math.max(job.note.expectedImages, output.images),
+          video: output.video, expectedVideo: job.note.video });
+        report('archive', 'ClawBot · ' + job.plugin.name + ' · ' + job.note.title + '（全文）');
+        send(200, { saved: true, images: output.images, video: output.video });
         return;
       }
       if (match[2] === 'finish' && request.method === 'POST') {

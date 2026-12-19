@@ -46,6 +46,8 @@ Source: "guicang.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "*.mjs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install-chrome.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "package.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "node_modules\*"; DestDir: "{app}\node_modules"; Flags: ignoreversion recursesubdirs
 Source: "extension-common\*"; DestDir: "{app}\extension-common"; Flags: ignoreversion recursesubdirs
 Source: "bilibili-extension\*"; DestDir: "{app}\bilibili-extension"; Flags: ignoreversion recursesubdirs; Excludes: "zz-*"
 Source: "csdn-extension\*"; DestDir: "{app}\csdn-extension"; Flags: ignoreversion recursesubdirs; Excludes: "zz-*"

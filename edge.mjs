@@ -386,7 +386,7 @@ async function openScheduledTab(plugin) {
   return false;
 }
 
-async function showPlatform(browser, session, key) {
+async function showPlatform(browser, session, key, background = false) {
   const { command, plugins } = session;
   const { contexts } = await command('browsingContext.getTree', { maxDepth: 0 });
   let first = !session.opened ? contexts[0]?.context : undefined;
@@ -406,6 +406,18 @@ async function showPlatform(browser, session, key) {
 
   const plugin = plugins.find(candidate => candidate.key === key);
   const queue = contexts.find(tab => isQueue(tab, plugin));
+  // ClawBot 转来链接时在后台准备归档页：已打开就通知它领取任务，否则在后台标签页打开（打开后会自己领取），不切换窗口、不打开平台首页。
+  if (background) {
+    if (queue) {
+      await command('script.evaluate', { target: { context: queue.context },
+        expression: "window.dispatchEvent(new Event('archive-clip-due'))", awaitPromise: false }).catch(() => {});
+    } else {
+      const context = first ?? (await command('browsingContext.create', { type: 'tab', background: true })).context;
+      await navigate(context, plugin.queue);
+    }
+    session.opened = true;
+    return;
+  }
   const page = contexts.find(tab => {
     try { return new URL(tab.url).hostname === new URL(plugin.home).hostname; } catch { return false; }
   });
@@ -448,7 +460,7 @@ async function watchSession(browser, session) {
   await finishIfIdle();
 }
 
-async function launch({ browser, binary, version, platform }) {
+async function launch({ browser, binary, version, platform, background }) {
   if (!fs.existsSync(binary ?? '')) throw new Error('没有找到浏览器程序。');
   if (!locked) {
     if (!takeLock()) throw new Error('上一归仓会话仍在运行，请先关闭它的浏览器窗口。');
@@ -474,8 +486,8 @@ async function launch({ browser, binary, version, platform }) {
     if (browser === 'firefox') for (const plugin of session.plugins) firefoxOrigins.set(plugin.origin, plugin.id);
     watchSession(browser, session).catch(error => report('error', names[browser] + '：' + error.message, browser));
   }
-  await showPlatform(browser, session, platform);
-  report('ready', names[browser] + ' 的收藏扩展已启用。', browser);
+  await showPlatform(browser, session, platform, background === true && Boolean(platform));
+  report('ready', background ? names[browser] + ' 正在后台抓取 ClawBot 转来的链接。' : names[browser] + ' 的收藏扩展已启用。', browser);
 }
 
 function enqueue(request) {

@@ -2,3 +2,5 @@
 /state/
 /chrome-for-testing/
 /dist/
+/node_modules/
+/tools/clawbot-probe/node_modules/

@@ -1,0 +1,10 @@
+{
+  "name": "guicang",
+  "private": true,
+  "type": "module",
+  "description": "归仓运行时依赖：ClawBot 绑定二维码和微信语音解码",
+  "dependencies": {
+    "qrcode": "1.5.4",
+    "silk-wasm": "3.7.1"
+  }
+}

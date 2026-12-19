@@ -156,7 +156,7 @@ async function scan() {
 
 async function bridge(path, method, payload, fileName) {
   const timeout = path.endsWith('/mux') ? 130000 : method === 'PUT' ? 90000
-    : path === '/archive/catalog' || path === '/archive/start' ? 45000 : 12000;
+    : path === '/archive/catalog' || path === '/archive/start' || path === '/clip/start' ? 45000 : 12000;
   const options = { method, signal: AbortSignal.timeout(timeout), credentials: 'omit' };
   if (payload instanceof Blob) {
     options.body = payload;
@@ -336,11 +336,12 @@ async function detailFor(note) {
         try { result = await page(tab.id); } catch { /* wait for navigation to finish */ }
         if (result?.blocked) break;
         result = result?.detail;
-        if (result?.id === note.id) {
+        // ClawBot 转来的短链接（如 v.douyin.com、b23.tv）打开前不知道编号，接受跳转后页面上的那一篇。
+        if (result?.id && (note.id === undefined || result.id === note.id)) {
           if (platform.readPlayback && result.video && !result.videoUrl) {
             try {
               const [response] = await chrome.scripting.executeScript({
-                target: { tabId: tab.id }, world: 'MAIN', func: platform.readPlayback, args: [note.id]
+                target: { tabId: tab.id }, world: 'MAIN', func: platform.readPlayback, args: [result.id]
               });
               Object.assign(result, response?.result);
             } catch { /* the player may still be starting */ }
@@ -428,7 +429,8 @@ async function playbackAttachment(tabId, slot, url, mime) {
   finally { await transfer('close').catch(() => {}); }
 }
 
-async function save(row, vault) {
+// clip：ClawBot 转来的单个链接，写回 ClawBot 那篇笔记（/clip/start），不进本平台的收藏目录。
+async function save(row, vault, clip) {
   row.result.textContent = '读取原文…';
   let detail = row.note.images && ((!platform.playbackHosts && !platform.readPlayback) || !row.note.video || row.note.videoUrl)
     ? row.note : await detailFor(row.note);
@@ -436,11 +438,13 @@ async function save(row, vault) {
   let jobPath;
   try {
     row.label.textContent = detail.title;
-    const job = await bridge('/archive/start', 'POST', {
+    const fields = {
       id: detail.id, title: detail.title, text: detail.text, author: detail.author, video: detail.video,
       expectedImages: detail.images.length, tags: row.note.tags, folder: detail.folder ?? row.note.folder,
-      source: detail.source || (detail.url ? new URL(detail.url).origin + new URL(detail.url).pathname : ''), vault
-    });
+      source: detail.source || (detail.url ? new URL(detail.url).origin + new URL(detail.url).pathname : '')
+    };
+    const job = clip ? await bridge('/clip/start', 'POST', { ...fields, token: clip.token })
+      : await bridge('/archive/start', 'POST', { ...fields, vault });
     if (job.duplicate) return null;
     jobPath = '/archive/' + job.token;
     if (detail.file) {
@@ -662,4 +666,47 @@ async function refreshSchedule() {
 window.addEventListener('archive-schedule-due', refreshSchedule);
 refreshSchedule();
 setInterval(refreshSchedule, 5000);
+
+// ClawBot 转来的链接：归档页空闲时向桌面服务领取，按本平台的方式读原文、图片和视频，写回 ClawBot 那篇笔记。
+// page 模式打开详情页读取（小红书、抖音、B 站）；article 模式按文章读取正文排版（公众号、知乎、CSDN、头条）。
+let clipping = false;
+function clipNote(task) {
+  if (task.mode === 'page') return { id: undefined, url: task.url, tags: [] };
+  return { id: task.noteId, url: task.url, source: task.url, title: task.title, author: '', text: '',
+    kind: 'link', video: task.video, images: [], tags: [] };
+}
+async function runClips() {
+  if (working || scanning || clipping) return;
+  clipping = true;
+  try {
+    await navigator.locks.request('xhs-archive', { ifAvailable: true }, async lock => {
+      if (!lock) return;
+      for (;;) {
+        const { task } = await bridge('/clip/next', 'POST');
+        if (!task) return;
+        working = true;
+        controls();
+        const show = text => status('ClawBot 转来的链接：' + text);
+        show('正在打开 ' + task.url);
+        const row = { note: clipNote(task), label: {}, result: { set textContent(value) { show(value); } } };
+        try {
+          const result = await save(row, undefined, task);
+          show((row.label.textContent || task.title) + ' · ' + (result || '已处理') + '，已补进 ClawBot 笔记。');
+        } catch (error) {
+          // 收藏同步的提示里有「下次同步会重试」，ClawBot 的链接不会自动重试，去掉这句。
+          const message = error.message.replace(/[，。]?\s*下次同步会重试。?/g, '。').replace(/。+/g, '。');
+          show(message);
+          await bridge('/clip/fail', 'POST', { token: task.token, error: message }).catch(() => {});
+        } finally {
+          working = false;
+          controls();
+        }
+      }
+    });
+  } catch { /* 桌面服务未连接时下次再领取 */ }
+  finally { clipping = false; }
+}
+window.addEventListener('archive-clip-due', runClips);
+setInterval(runClips, 5000);
+setTimeout(runClips, 1500);
 if (syncOnOpen) start(true);
