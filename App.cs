@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -186,6 +188,7 @@ namespace EdgeObsidian
             {
                 var key = Platforms[index][0];
                 var platform = Button(Platforms[index][1], true);
+                SetLogo(platform, key);
                 platform.Margin = new Padding(index % columns == 0 ? 0 : 6, 5, 0, 5);
                 if (key == "bookmarks")
                 {
@@ -506,6 +509,38 @@ namespace EdgeObsidian
         private static Label Label(string text, float size, FontStyle style, Color color)
         {
             return new Label { Text = text, Font = new Font("Microsoft YaHei UI", size, style), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = color, AutoEllipsis = true, Margin = Padding.Empty };
+        }
+
+        // 平台 logo 编译时嵌入为资源 logo-<键>.png（128px 圆角方块），按屏幕 DPI 预先缩成按钮上的大小，
+        // 每个按钮一样大；绘制时不再缩放，保持清晰。
+        private static void SetLogo(Button button, string key)
+        {
+            using (var stream = typeof(MainWindow).Assembly.GetManifestResourceStream("logo-" + key + ".png"))
+            {
+                if (stream == null) return;
+                int size, gap;
+                using (var screen = Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    size = (int)Math.Round(22 * screen.DpiX / 96F);
+                    gap = (int)Math.Round(6 * screen.DpiX / 96F);
+                }
+                // 右侧留出透明空隙，让 logo 和文字隔开。
+                var bitmap = new Bitmap(size + gap, size, PixelFormat.Format32bppArgb);
+                using (var source = Image.FromStream(stream))
+                using (var graphics = Graphics.FromImage(bitmap))
+                using (var attributes = new ImageAttributes())
+                {
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    graphics.CompositingQuality = CompositingQuality.HighQuality;
+                    attributes.SetWrapMode(WrapMode.TileFlipXY);
+                    graphics.DrawImage(source, new Rectangle(0, 0, size, size), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel, attributes);
+                }
+                button.Image = bitmap;
+            }
+            button.ImageAlign = ContentAlignment.MiddleCenter;
+            button.TextAlign = ContentAlignment.MiddleCenter;
+            button.TextImageRelation = TextImageRelation.ImageBeforeText;
         }
 
         private static Button Button(string text, bool primary)

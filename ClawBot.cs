@@ -32,6 +32,7 @@ namespace EdgeObsidian
             card.Controls.Add(heading, 0, 0);
             card.SetColumnSpan(heading, columns);
             clawbotButton = Button("ClawBot", true);
+            SetLogo(clawbotButton, "clawbot");
             clawbotButton.Margin = new Padding(0, 5, 0, 5);
             clawbotButton.Click += delegate { ClawbotClicked(); };
             card.Controls.Add(clawbotButton, 0, 1);
