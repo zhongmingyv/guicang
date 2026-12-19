@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "收藏大师 · 哔哩哔哩",
+  "name": "归仓 · 哔哩哔哩",
   "version": "1.0.0",
-  "description": "将 B 站收藏夹里的视频和笔记保存到 Obsidian。",
+  "description": "将 B 站收藏夹里的视频和笔记保存到笔记库。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuOCmeTKHukc+RWisnxFLc3bG8U5AnQBFXda5jQliuLCLPoJKoQgMvPGk2X69EB3fDlkUpY5AC/6u/B4keMuQtYKjfqMwzsIzPIHE5Cb35a2iKoshTZ/O4B3HBA4N6WrvFYVlTWbvrZu/nuCMTCypQCbQIvwMf0pAloP7++I+fWSMS+G9woIIJcabOmy0A09l+lYnazthOCYDBkqThax7LzhKZbIOZ68uNiqpchxxNqUsbBMGMMoia9H0gLgRDXkMQd6YJ6ExQ0SMQDnEDDvnxfQZpSXlLxyFLeqIAE5Snkr0MZesuZrWm160Y5KUZ5sc6GJVw+sL/khb7pWTbu4mHwIDAQAB",
   "permissions": [
     "scripting",
@@ -19,7 +19,17 @@
     "http://127.0.0.1/*"
   ],
   "action": {
-    "default_title": "同步 B 站收藏到 Obsidian",
-    "default_popup": "launch.html"
+    "default_title": "同步 B 站收藏到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
   }
 }

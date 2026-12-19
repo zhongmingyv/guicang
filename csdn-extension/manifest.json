@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "收藏大师 · CSDN",
+  "name": "归仓 · CSDN",
   "version": "1.0.0",
-  "description": "将 CSDN 收藏夹里的文章保存到 Obsidian。",
+  "description": "将 CSDN 收藏夹里的文章保存到笔记库。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyY5zruKxcN41aLLyS0jBI7qFHj8cacTjAaBUGnyIBq/Fa7jfHiGdh9IivkhPrTp35X/6Qe4QZ+Zw8MOgM0uX9ARvnFGHecedFIUhLnMnYFME+h0fwv3He3C6ZaHY+ADSbjeeMH1uOSAFOZLPmhqd0M2DGrQ6enFkXhvVuwuyqrKCdik5+Dy1xtncsqYzAO4ni8+GXjq284eG8nXhYO/R1v60K2Z1/Wd/mFdBrkbpB3V9B0Q25OOn1VkmnBzGfB9BUmErx5u6eTOpL3u2VIUvUP0oTyT7yuJyp8VDWF5yZ1Z8nXUTHk5QInsLAB+mckiqOCo7Zpg2KqP0MAGv2Na2CwIDAQAB",
   "permissions": [
     "scripting",
@@ -13,7 +13,17 @@
     "http://127.0.0.1/*"
   ],
   "action": {
-    "default_title": "同步CSDN收藏到 Obsidian",
-    "default_popup": "launch.html"
+    "default_title": "同步CSDN收藏到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
   }
 }

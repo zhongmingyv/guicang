@@ -51,7 +51,18 @@ export async function inspectPage(action) {
         : content.type === 'pin' ? site + '/pin/' + content.id
         : content.type === 'article' ? 'https://zhuanlan.zhihu.com/p/' + content.id
         : content.type === 'zvideo' ? site + '/zvideo/' + content.id : content.url;
-      return entry(address, content.title || content.question?.title || content.excerpt_title, content.author?.name, content.excerpt);
+      const item = entry(address, content.title || content.question?.title || content.excerpt_title, content.author?.name, content.excerpt);
+      // 收藏夹接口已带全文 HTML（页面上「阅读全文」展开的就是它）。直接保存，避免逐篇打开原文触发知乎的 40362 访问限制。
+      if (item) {
+        const body = Array.isArray(content.content)
+          ? content.content.map(part => part?.type === 'image' && part.url ? '<img src="' + String(part.url).replace(/"/g, '&quot;') + '">'
+            : typeof part?.content === 'string' ? '<p>' + part.content + '</p>' : '').join('')
+          : typeof content.content === 'string' ? content.content : '';
+        if (body.trim()) item.html = body;
+        const time = Number(content.updated_time ?? content.updated ?? content.created_time ?? content.created ?? 0);
+        if (time) item.published = new Date(time * 1000).toISOString().slice(0, 10);
+      }
+      return item;
     }).filter(Boolean);
     return { end: data.paging?.is_end !== false || !data.data.length, links };
   }

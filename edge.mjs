@@ -5,8 +5,6 @@ import net from 'node:net';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { extensionId, startArchive } from './archive.mjs';
 
@@ -21,10 +19,14 @@ const bundled = [
   { key: 'wechat', name: '微信文件传输助手', tag: '微信', home: 'https://filehelper.weixin.qq.com/' },
   { key: 'zhihu', name: '知乎', tag: '知乎', home: 'https://www.zhihu.com/collections/mine' },
   { key: 'csdn', name: 'CSDN', tag: 'CSDN', home: 'https://i.csdn.net/#/user-center/collection-list?type=1' },
-  { key: 'tieba', name: '百度贴吧', tag: '百度贴吧', home: 'https://tieba.baidu.com/' }
+  { key: 'tieba', name: '百度贴吧', tag: '百度贴吧', home: 'https://tieba.baidu.com/' },
+  { key: 'toutiao', name: '今日头条', tag: '今日头条', home: 'https://www.toutiao.com/' },
+  { key: 'yuque', name: '语雀', tag: '语雀', home: 'https://www.yuque.com/dashboard' },
+  { key: 'yinxiang', name: '印象笔记', tag: '印象笔记', home: 'https://web.yinxiang.com/' },
+  { key: 'youdao', name: '有道云笔记', tag: '有道云笔记', home: 'https://note.youdao.com/web/' }
 ];
 const [argument, version, initialPlatform] = process.argv.slice(2);
-const names = { edge: 'Microsoft Edge', chrome: 'Chrome for Testing', firefox: 'Firefox' };
+const names = { edge: 'Microsoft Edge', chrome: 'Chrome for Testing', firefox: 'Firefox', qq: 'QQ浏览器' };
 const sessions = new Map();
 const pending = new Map();
 const preferredBrowsers = new Map();
@@ -40,40 +42,13 @@ function report(type, message, browser) {
   if (!process.stdout.destroyed) process.stdout.write(JSON.stringify({ type, message, browser }) + '\n');
 }
 
-function browserBuild(binary) {
-  if (!fs.existsSync(binary)) return '';
-  const result = spawnSync(binary, ['--version'], { windowsHide: true, encoding: 'utf8', timeout: 6000 });
-  if (result.status !== 0) return '';
-  return result.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? '';
-}
-
-async function matchingDriver(version) {
-  if (!/^\d+(?:\.\d+){3}$/.test(version ?? '')) throw new Error('无法识别当前 Edge 版本。');
-  const build = version.split('.').slice(0, 3).join('.');
-  const previous = path.resolve(root, '..', 'resume-capture', 'edge-runtime', 'driver', 'msedgedriver.exe');
-  const directory = path.join(state, 'webdriver', version);
-  const cached = path.join(directory, 'msedgedriver.exe');
-  if (browserBuild(cached) === build) return cached;
-  if (browserBuild(previous) === build) return previous;
-
-  report('status', '正在下载与 Edge ' + version + ' 匹配的微软驱动…', 'edge');
-  fs.mkdirSync(directory, { recursive: true });
-  const platforms = { x64: 'win64', arm64: 'arm64', ia32: 'win32' };
-  const platform = platforms[process.arch];
-  if (!platform) throw new Error('当前 Windows 架构没有匹配的 Edge 驱动。');
-  const archive = path.join(directory, 'driver.zip');
-  try {
-    const response = await fetch(`https://msedgedriver.microsoft.com/${version}/edgedriver_${platform}.zip`, {
-      signal: AbortSignal.timeout(45000)
-    });
-    if (!response.ok || !response.body) throw new Error('下载微软 Edge 驱动失败，HTTP ' + response.status + '。');
-    await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(archive));
-    const extract = spawnSync('tar.exe', ['-xf', archive, '-C', directory], { windowsHide: true, encoding: 'utf8', timeout: 20000 });
-    if (extract.status !== 0 || browserBuild(cached) !== build) throw new Error('驱动解压失败或版本不匹配。');
-    return cached;
-  } finally {
-    fs.rmSync(archive, { force: true });
-  }
+// QQ浏览器是 Chromium 内核：安装目录下的 QQBrowser.exe 只是启动器，真正的程序在版本号子目录里。
+function qqBinary(binary) {
+  const directory = path.dirname(binary);
+  const versions = fs.readdirSync(directory).filter(name => /^\d+(?:\.\d+){3}$/.test(name) &&
+    fs.existsSync(path.join(directory, name, 'QQBrowser.exe')) && fs.existsSync(path.join(directory, name, 'chrome.dll')))
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  return versions.length ? path.join(directory, versions[0], 'QQBrowser.exe') : binary;
 }
 
 function readLock() {
@@ -109,16 +84,6 @@ async function freePort() {
   const { port } = socket.address();
   await new Promise((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
   return port;
-}
-
-async function call(base, method, endpoint, parameters, timeout = 25000) {
-  const response = await fetch(base + endpoint, {
-    method, signal: AbortSignal.timeout(timeout), headers: { 'Content-Type': 'application/json' },
-    body: parameters === undefined ? undefined : JSON.stringify(parameters)
-  });
-  const { value } = await response.json();
-  if (!response.ok || value?.error) throw new Error(value?.message ?? ('WebDriver HTTP ' + response.status));
-  return value;
 }
 
 async function connectBidi(url, timeout = 15000) {
@@ -171,7 +136,7 @@ function prepareArchiveExtensions() {
   const shared = path.join(root, 'extension-common');
   return bundled.map(plugin => {
     const directory = path.join(root, plugin.key + '-extension');
-    for (const asset of ['queue.html', 'queue.css', 'queue.js', 'launch.html', 'launch.js', 'article.js'])
+    for (const asset of ['queue.html', 'queue.css', 'queue.js', 'launch.html', 'launch.js', 'article.js', 'markdown.js', 'icon16.png', 'icon32.png', 'icon48.png', 'icon128.png'])
       fs.copyFileSync(path.join(shared, asset), path.join(directory, asset));
     const id = extensionId(path.join(directory, 'manifest.json'));
     return { ...plugin, directory, id, queue: 'chrome-extension://' + id + '/queue.html' };
@@ -191,56 +156,144 @@ async function waitForBrowser(process, connect) {
   throw new Error('浏览器或驱动未能启动。');
 }
 
-async function startChromium(browser, binary, version) {
-  const edge = browser === 'edge';
-  const driverBinary = edge ? await matchingDriver(version) : path.join(
-    path.dirname(path.dirname(binary)), path.basename(path.dirname(binary)).replace(/^chrome-/, 'chromedriver-'), 'chromedriver.exe'
-  );
-  const port = await freePort();
-  const base = `http://127.0.0.1:${port}`;
-  const driver = spawn(driverBinary, [`--port=${port}`], { windowsHide: true, stdio: 'ignore' });
-  let sessionPath, bidi;
+// Chromium 内核浏览器（Edge、Chrome for Testing、QQ浏览器）不再需要 WebDriver 驱动：
+// 直接以 --remote-debugging-pipe 启动浏览器，通过它自带的调试协议（CDP）加载扩展、管理标签页。
+// 对外提供与 Firefox BiDi 相同的 command(method, params) 接口，只实现本工具用到的几个命令。
+function connectPipe(child) {
+  const output = child.stdio[3], input = child.stdio[4];
+  let buffer = '', sequence = 0, closed = false;
+  const responses = new Map();
+  const sessions = new Map();
+  function finish() {
+    if (closed) return;
+    closed = true;
+    for (const reply of responses.values()) reply(null);
+    responses.clear();
+  }
+  input.on('data', chunk => {
+    buffer += chunk.toString('utf8');
+    let end;
+    while ((end = buffer.indexOf('\0')) >= 0) {
+      let message;
+      try { message = JSON.parse(buffer.slice(0, end)); } catch { message = null; }
+      buffer = buffer.slice(end + 1);
+      if (message?.id) responses.get(message.id)?.(message);
+      if (message?.method === 'Target.detachedFromTarget')
+        for (const [target, session] of sessions) if (session === message.params?.sessionId) sessions.delete(target);
+    }
+  });
+  input.on('close', finish);
+  input.on('error', finish);
+  output.on('error', finish);
+  child.once('exit', finish);
+
+  function send(method, params = {}, sessionId, timeout = 30000) {
+    if (closed) return Promise.reject(new Error('浏览器已关闭。'));
+    return new Promise((resolve, reject) => {
+      const id = ++sequence;
+      const timer = setTimeout(() => {
+        responses.delete(id);
+        reject(new Error('等待浏览器响应超时。'));
+      }, timeout);
+      responses.set(id, response => {
+        clearTimeout(timer);
+        responses.delete(id);
+        if (!response) reject(new Error('浏览器已关闭。'));
+        else if (response.error) reject(new Error(response.error.message ?? '浏览器返回错误。'));
+        else resolve(response.result ?? {});
+      });
+      output.write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + '\0');
+    });
+  }
+  async function attach(targetId) {
+    if (sessions.has(targetId)) return sessions.get(targetId);
+    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+    sessions.set(targetId, sessionId);
+    return sessionId;
+  }
+  async function evaluate(targetId, expression, awaitPromise) {
+    const sessionId = await attach(targetId);
+    const { result, exceptionDetails } = await send('Runtime.evaluate',
+      { expression, awaitPromise: Boolean(awaitPromise), returnByValue: true }, sessionId);
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text ?? '脚本执行失败。');
+    return result?.value;
+  }
+
+  async function command(method, params = {}) {
+    switch (method) {
+      case 'browsingContext.getTree': {
+        const { targetInfos } = await send('Target.getTargets');
+        return { contexts: targetInfos.filter(target => target.type === 'page').map(target => ({ context: target.targetId, url: target.url })) };
+      }
+      case 'browsingContext.create': {
+        const { targetId } = await send('Target.createTarget',
+          { url: 'about:blank', background: Boolean(params.background), newWindow: params.type === 'window' });
+        return { context: targetId };
+      }
+      case 'browsingContext.navigate': {
+        const sessionId = await attach(params.context);
+        await send('Page.navigate', { url: params.url }, sessionId);
+        return {};
+      }
+      case 'browsingContext.activate':
+        await send('Target.activateTarget', { targetId: params.context });
+        return {};
+      case 'script.evaluate':
+        return { type: 'success', result: { value: await evaluate(params.target.context, params.expression, params.awaitPromise) } };
+      case 'webExtension.install': {
+        const { id } = await send('Extensions.loadUnpacked', { path: params.extensionData.path }, undefined, 60000);
+        return { extension: id };
+      }
+      case 'browser.close':
+        await send('Browser.close').catch(() => {});
+        return {};
+      default:
+        throw new Error('不支持的浏览器命令：' + method);
+    }
+  }
+  return { send, command, evaluate, closed: () => closed };
+}
+
+async function startChromium(browser, binary) {
+  if (browser === 'qq') binary = qqBinary(binary);
+  const child = spawn(binary, ['--user-data-dir=' + path.join(state, browser + '-profile'), '--remote-debugging-pipe',
+    '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check', 'about:blank'],
+    { windowsHide: false, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  const pipe = connectPipe(child);
   async function close() {
-    bidi?.close();
-    if (sessionPath) await call(base, 'DELETE', sessionPath, undefined, 6000).catch(() => {});
-    if (driver.exitCode === null) driver.kill();
+    if (!pipe.closed()) await pipe.command('browser.close').catch(() => {});
+    if (child.exitCode === null) child.kill();
   }
   try {
-    await waitForBrowser(driver, async () => (await call(base, 'GET', '/status', undefined, 800))?.ready);
-    const session = await call(base, 'POST', '/session', { capabilities: { alwaysMatch: {
-      browserName: edge ? 'MicrosoftEdge' : 'chrome', webSocketUrl: true,
-      [edge ? 'ms:edgeOptions' : 'goog:chromeOptions']: {
-        binary,
-        args: ['--user-data-dir=' + path.join(state, browser + '-profile'), '--remote-debugging-pipe',
-          '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check']
-      }
-    } } });
-    sessionPath = '/session/' + session.sessionId;
-    bidi = await connectBidi(session.capabilities?.webSocketUrl);
-    const execute = (script, args = []) => call(base, 'POST', sessionPath + '/execute/async', { args, script });
-    await call(base, 'POST', sessionPath + '/url', { url: (edge ? 'edge' : 'chrome') + '://extensions/' });
-    const developerMode = await execute(
-      'const done = arguments[arguments.length - 1];' +
-      'chrome.developerPrivate.getProfileConfiguration(config => {' +
-      'if (config.inDeveloperMode) return done(true);' +
-      'chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}, () => done(!chrome.runtime.lastError));});'
-    );
-    if (!developerMode) throw new Error('无法在独立配置中启用开发人员模式。');
-    const extra = edge && fs.existsSync(path.join(extension, 'manifest.json')) ? [await install(bidi.command, extension)] : [];
+    await waitForBrowser(child, async () => Boolean((await pipe.send('Browser.getVersion', {}, undefined, 1500))?.product));
+    // 开启开发人员模式，避免浏览器下次启动时提示或停用开发者扩展；失败不影响本次使用。
+    const scheme = browser === 'edge' ? 'edge' : 'chrome';
+    const settings = (await pipe.command('browsingContext.create', { type: 'tab', background: true })).context;
+    await pipe.command('browsingContext.navigate', { context: settings, url: scheme + '://extensions/' }).catch(() => {});
+    await delay(800);
+    await pipe.evaluate(settings, 'new Promise(done => chrome.developerPrivate.getProfileConfiguration(config => ' +
+      'config.inDeveloperMode ? done(true) : chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}, () => done(true))))', true)
+      .catch(() => {});
+    await pipe.send('Target.closeTarget', { targetId: settings }).catch(() => {});
+    const edge = browser === 'edge';
+    if (edge && fs.existsSync(path.join(extension, 'manifest.json'))) await install(pipe.command, extension);
     for (const plugin of plugins) {
-      if (await install(bidi.command, plugin.directory) !== plugin.id) throw new Error(plugin.name + '扩展的标识不匹配。');
+      if (await install(pipe.command, plugin.directory) !== plugin.id) throw new Error(plugin.name + '扩展的标识不匹配。');
     }
-    const installed = await execute(
-      'const done = arguments[arguments.length - 1], ids = arguments[0];' +
-      'chrome.developerPrivate.getExtensionsInfo({includeDisabled:true,includeTerminated:true}, entries => {' +
-      'done(ids.every(id => entries.some(entry => entry.id === id && entry.state === "ENABLED")));});',
-      [[...extra, ...plugins.map(plugin => plugin.id)]]
-    );
-    if (!installed) throw new Error('未确认所有扩展均已启用。');
-    return { command: bidi.command, plugins, close };
+    return { command: pipe.command, plugins, close };
   } catch (error) {
     await close();
     throw error;
+  }
+}
+
+// 不用 fs.cpSync：Node 22 在 Windows 上遇到中文路径（如安装目录「归仓」）会让整个进程崩溃。
+function copyTree(source, target) {
+  fs.mkdirSync(target, { recursive: true });
+  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+    const from = path.join(source, entry.name), to = path.join(target, entry.name);
+    if (entry.isDirectory()) copyTree(from, to);
+    else if (entry.isFile()) fs.copyFileSync(from, to);
   }
 }
 
@@ -255,7 +308,7 @@ function firefoxExtensions(profile) {
     const uuid = previous[addon] || randomUUID();
     uuids[addon] = uuid;
     const directory = path.join(state, 'firefox-extensions', plugin.key);
-    fs.cpSync(plugin.directory, directory, { recursive: true });
+    copyTree(plugin.directory, directory);
     const manifestFile = path.join(directory, 'manifest.json');
     const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
     delete manifest.key;
@@ -395,7 +448,7 @@ async function watchSession(browser, session) {
 async function launch({ browser, binary, version, platform }) {
   if (!fs.existsSync(binary ?? '')) throw new Error('没有找到浏览器程序。');
   if (!locked) {
-    if (!takeLock()) throw new Error('上一收藏大师会话仍在运行，请先关闭它的浏览器窗口。');
+    if (!takeLock()) throw new Error('上一归仓会话仍在运行，请先关闭它的浏览器窗口。');
     locked = true;
   }
   plugins ??= prepareArchiveExtensions();
@@ -406,7 +459,7 @@ async function launch({ browser, binary, version, platform }) {
   }
   if (!session) {
     report('status', '正在准备 ' + names[browser] + ' 的扩展…', browser);
-    session = browser === 'firefox' ? await startFirefox(binary) : await startChromium(browser, binary, version);
+    session = browser === 'firefox' ? await startFirefox(binary) : await startChromium(browser, binary);
     if (!archive) {
       archive = startArchive({ plugins, settingsFile: path.join(state, 'settings.json'), report,
         resolveOrigin: origin => firefoxOrigins.get(origin), openScheduledTab });

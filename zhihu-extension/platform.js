@@ -1,4 +1,5 @@
 import { articleReader } from './article.js';
+import { htmlToMarkdown } from './markdown.js';
 
 const site = 'https://www.zhihu.com';
 const home = site + '/collections/mine';
@@ -89,10 +90,37 @@ async function collect({ status, paused, delay, page }) {
   }
 }
 
-const read = articleReader({ site: '知乎', pause: 1500, stopOnVerify: true,
+const read = articleReader({ site: '知乎', pause: 3000, stopOnVerify: true,
   normalize: ({ title, author }, note) => ({
     title: /^知乎(?:回答|文章|想法)$/.test(note.title) ? title.replace(/ - 知乎$/, '') : note.title, author: note.author || author
   }) });
+
+// 收藏夹接口带来的全文 HTML 直接转换；公式保留为 $…$，图片优先用原图。没有全文时才打开原文页面读取。
+function fromHtml(note) {
+  const page = new DOMParser().parseFromString(note.html, 'text/html');
+  const { markdown, images } = htmlToMarkdown(page.body, { base: site + '/', special(node, slots) {
+    if (node.classList?.contains('ztext-math')) {
+      const tex = node.getAttribute('data-tex');
+      return tex ? (/\n/.test(tex) ? '\n\n$$' + tex + '$$\n\n' : '$' + tex + '$') : undefined;
+    }
+    if (node.localName === 'img') {
+      const url = node.getAttribute('data-original') || node.getAttribute('data-actualsrc') || node.getAttribute('src') || '';
+      if (/^https?:\/\//.test(url)) return slots.picture(url);
+    }
+    return undefined;
+  } });
+  const { html, ...rest } = note;
+  return { ...rest, markdown, images };
+}
+
+async function expand(note) {
+  if (note.id.startsWith('zvideo-')) return note;
+  if (note.html) {
+    const result = fromHtml(note);
+    if (result.markdown.trim()) return result;
+  }
+  return read(note);
+}
 
 export const platform = {
   name: '知乎',
@@ -102,8 +130,8 @@ export const platform = {
   profilePath: /^\/collections\/mine\/?$/,
   label: '我的收藏夹',
   emptyMessage: '知乎收藏夹里暂时没有可归档的内容。',
-  text: { intro: '读取你的知乎收藏夹，把回答、文章和想法的正文排版和图片写入 Obsidian。视频只保存链接。' },
+  text: { intro: '读取你的知乎收藏夹，把回答、文章和想法的正文排版和图片写入笔记库。视频只保存链接。' },
   collect,
-  expand: note => note.id.startsWith('zvideo-') ? note : read(note),
+  expand,
   imageReferrerPolicy: 'no-referrer'
 };

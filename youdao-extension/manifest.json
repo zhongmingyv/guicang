@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "归仓 · 有道云笔记",
+  "version": "1.0.0",
+  "description": "将有道云笔记里的笔记保存到笔记库。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnVppFivHxOvu7hyGlySsVkiAJxhuEPeNCgsqeL0qVmTBTR/0zE7yW3VrF96IGYBOVx3U6jty2RPcz2VZOnDtCZztmabMnf2+2VnOyi9/Rvw5tiN/NCJ2OOZU/p+vKXbEORExxOymt5LXScsn1Hkrzwaj6QJozL5AT5VaJDxkXT/kxU3nMk51LglB5Gy9nqN5QnXYOwQqNvMKmoEQL8z62tAm65oBSVb+Z00pRNWlZPcER9h/lVUSz5z1uz9l/VzFne4Z7UkRG40t8hihZDPOXZ+a46asQWls+ztMHY0Z6sSNsoLjRCV9oXxUePVQ0yuZx2uuXzSQxEQx2QS6vwvqWwIDAQAB",
+  "permissions": [
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://note.youdao.com/*",
+    "https://*.youdao.com/*",
+    "https://*.ydstatic.com/*",
+    "https://*/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "同步有道云笔记到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

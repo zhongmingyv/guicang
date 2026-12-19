@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "收藏大师 · 百度贴吧",
+  "name": "归仓 · 百度贴吧",
   "version": "1.0.0",
-  "description": "将百度贴吧收藏的帖子保存到 Obsidian。",
+  "description": "将百度贴吧收藏的帖子保存到笔记库。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsHvFFuNcOAQylTQ4ih8U6RqhBCvnkF9TrqW3NkOLipDMM2r+UCmoYS7OJfILWvKjSx8MShft7otqaAgdq4V4tpwkWNMaUZ6Cwye4/wQJpPWm75Ii8FSjKVyIrcghyEAtdyCTXfeVPSnlCHnBl411lyBWok03H/JcFQqY73yFU0jMQSp15g0PNuwxEzMeZqyYqLJojOHjvmHXsb4mhopUpOIVvNgdToHnrerNfODU5ntoS/VbDcOeFAJTHDFgaffpCKtuyFxr+HcTfX7boYWNnTeYMFeIInZvZ1PqvY9Q7q5HzCYaDS8MAcFMA6ChU8fqgUgEOGKauPzkYG+I/OQv5wIDAQAB",
   "permissions": [
     "scripting",
@@ -16,8 +16,12 @@
     "http://127.0.0.1/*"
   ],
   "action": {
-    "default_title": "同步贴吧收藏到 Obsidian",
-    "default_popup": "launch.html"
+    "default_title": "同步贴吧收藏到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
   },
   "content_scripts": [
     {
@@ -30,5 +34,11 @@
       "run_at": "document_start",
       "world": "MAIN"
     }
-  ]
+  ],
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
 }

@@ -57,7 +57,7 @@ export const platform = {
   profilePath: /^\/$/,
   label: '我的收藏',
   emptyMessage: 'CSDN 收藏夹里暂时没有可归档的内容。',
-  text: { intro: '读取你的 CSDN 收藏夹，把文章的正文排版、代码和图片写入 Obsidian。' },
+  text: { intro: '读取你的 CSDN 收藏夹，把文章的正文排版、代码和图片写入笔记库。' },
   collect,
   expand: articleReader({ site: 'CSDN', pause: 800, stopOnVerify: true,
     normalize: ({ author }, note) => ({ title: note.title, author: note.author || author }) }),

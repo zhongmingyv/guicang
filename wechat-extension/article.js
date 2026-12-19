@@ -6,7 +6,7 @@ const maxAttempts = 3;
 // stopOnVerify：平台要求验证或登录时停止本次同步，不计入次数，避免反复请求。
 export function articleReader({ site, pause = 0, stopOnVerify = false, reader = readArticle, world = 'ISOLATED', normalize = article => article }) {
   return async note => {
-    let article = null;
+    let article = null, keep = false;
     const tab = await chrome.tabs.create({ url: note.source, active: false });
     try {
       for (let attempt = 0; attempt < 60; attempt++) {
@@ -20,12 +20,15 @@ export function articleReader({ site, pause = 0, stopOnVerify = false, reader = 
         } catch { article = null; /* error pages cannot be scripted */ }
         if (article?.article || article?.retry || (article && attempt >= 16)) break;
       }
+      // 遇到验证页时保留标签页并切到前台，用户可以直接在里面完成验证。
+      keep = Boolean(article?.retry && stopOnVerify);
+      if (keep) await chrome.tabs.update(tab.id, { active: true }).catch(() => { keep = false; });
     } finally {
-      await chrome.tabs.remove(tab.id).catch(() => {});
+      if (!keep) await chrome.tabs.remove(tab.id).catch(() => {});
     }
     if (pause) await delay(pause + Math.random() * pause);
     const key = 'open-failures:' + note.id;
-    // 知乎、CSDN、贴吧的页面没读到正文，可能是拦截页或已删除，按打不开处理。
+    // 知乎、CSDN、贴吧、头条、语雀的页面没读到正文，可能是拦截页或已删除，按打不开处理。
     if (article && !article.retry && !article.unread) {
       await chrome.storage.local.remove(key);
       if (!article.article || !article.markdown) return note;
@@ -33,7 +36,8 @@ export function articleReader({ site, pause = 0, stopOnVerify = false, reader = 
         markdown: article.markdown + (article.locked ? '\n\n> 原文有未解锁的内容，这里只保存了可见部分。' : ''), images: article.images };
     }
     if (article?.retry && stopOnVerify) {
-      const error = new Error(site + '要求登录或安全验证，已停止本次同步。请在当前浏览器打开' + site + '完成后再同步。');
+      const error = new Error(site + (article.reason ? '出现' + article.reason : '要求登录或安全验证') + '，已停止本次同步。' +
+        (keep ? '已打开验证页面，请在里面完成验证或登录后再点同步。' : '请在当前浏览器打开' + site + '完成后再同步。'));
       error.stop = true;
       throw error;
     }
@@ -57,10 +61,15 @@ export function readArticle() {
   if (wechat && (document.getElementById('js_verify') || /环境异常|完成验证/.test(text(document.body).slice(0, 300))))
     return { retry: true };
   const zhihu = /(^|\.)zhihu\.com$/.test(location.hostname), csdn = /(^|\.)csdn\.net$/.test(location.hostname);
-  if (zhihu && (/^\/(?:signin|account\/unhuman)/.test(location.pathname) || /网络环境存在异常|"code":403\d\d/.test(text(document.body).slice(0, 400))))
-    return { retry: true };
+  if (zhihu && /^\/signin/.test(location.pathname)) return { retry: true, reason: '登录页面（这个浏览器里还没登录知乎）' };
+  if (zhihu && (/^\/account\/unhuman/.test(location.pathname) || /网络环境存在异常|"code":403\d\d/.test(text(document.body).slice(0, 400))))
+    return { retry: true, reason: '安全验证页面（访问太频繁）' };
   if (csdn && (location.hostname === 'passport.csdn.net' || /安全验证|访问过于频繁/.test(text(document.body).slice(0, 200))))
     return { retry: true };
+  const toutiao = /(^|\.)toutiao\.com$/.test(location.hostname), yuque = /(^|\.)yuque\.com$/.test(location.hostname);
+  if (toutiao && (/^\/(?:auth|login)/.test(location.pathname) || document.querySelector('#captcha_container, .captcha_verify_container')))
+    return { retry: true };
+  if (yuque && /^\/login/.test(location.pathname)) return { retry: true };
   let root = wechat ? document.getElementById('js_content') : null;
   if (zhihu) {
     const answer = /\/answer\/(\d+)/.exec(location.pathname)?.[1];
@@ -68,13 +77,16 @@ export function readArticle() {
     root = holder?.querySelector('.Post-RichTextContainer .RichText, .RichContent-inner .RichText, .RichText.ztext, .RichText') ?? null;
   }
   if (csdn) root = document.getElementById('content_views');
+  if (toutiao) root = document.querySelector('.article-content article, .weitoutiao-html, .wtt-content, .article-content');
+  if (yuque) root = document.querySelector('.ne-viewer-body, .lake-content, .yuque-doc-content, .lake-engine-view');
   const exact = Boolean(root) && !wechat;
-  if (!root && !zhihu) {
+  if (!root && !zhihu && !yuque) {
     const candidates = [...document.querySelectorAll('article, [itemprop="articleBody"], .rich_media_content, ' +
       '.article-content, .post-content, .entry-content, .markdown-body, #article_content, .Post-RichText')];
     root = candidates.sort((a, b) => text(b).length - text(a).length)[0] ?? null;
   }
-  if (!root || (exact ? !text(root) && !root.querySelector('img') : text(root).length < 80)) return { article: false, unread: zhihu || (csdn && /\/article\/details\//.test(location.pathname)) };
+  if (!root || (exact ? !text(root) && !root.querySelector('img') : text(root).length < 80)) return { article: false, unread: zhihu || yuque ||
+    (csdn && /\/article\/details\//.test(location.pathname)) || (toutiao && /^\/(?:article|w|group)\//.test(location.pathname)) };
 
   const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'IFRAME', 'SVG', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'FORM',
     'TEMPLATE', 'CANVAS', 'VIDEO', 'AUDIO', 'OBJECT', 'EMBED', 'MPVOICE', 'MPPROFILE', 'MP-COMMON-PROFILE']);
@@ -111,6 +123,12 @@ export function readArticle() {
     if (node.matches('.katex--inline, .katex--display, .katex-display, .katex')) {
       const tex = node.querySelector('annotation[encoding="application/x-tex"]')?.textContent.replace(/\s*\n\s*/g, ' ').trim();
       if (tex) return node.matches('.katex--display, .katex-display') ? '\n\n$$' + tex + '$$\n\n' : '$' + tex + '$';
+    }
+    // 语雀的代码块由 CodeMirror 渲染，每行是一个 .cm-line。
+    if (node.matches('.ne-codeblock, .lake-codeblock-content') && node.querySelector('.cm-line')) {
+      const value = [...node.querySelectorAll('.cm-line')].map(line => line.textContent.replace(/\u00a0/g, ' ')).join('\n').replace(/^```/gm, ' ```');
+      const language = node.getAttribute('data-language') || node.closest('[data-language]')?.getAttribute('data-language') || '';
+      return '\n\n```' + language.replace(/[^a-z0-9+#]/gi, '').toLowerCase() + '\n' + value + '\n```\n\n';
     }
     const style = getComputedStyle(node);
     if (style.display === 'none') return '';

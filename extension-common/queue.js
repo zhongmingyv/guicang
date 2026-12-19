@@ -13,7 +13,7 @@ function profilePage(value) {
   return websitePage(value) && profilePath.test(new URL(value).pathname);
 }
 
-document.title = '收藏大师 · ' + name;
+document.title = '归仓 · ' + name;
 document.getElementById('heading').textContent = document.title;
 for (const [id, value] of Object.entries(platform.text ?? {})) {
   const element = document.getElementById(id);
@@ -58,7 +58,7 @@ if (platform.options) {
 const wanted = entry => !platform.options || chosenKinds.has(entry.kind);
 const types = new Map([
   ['image/jpeg', 25], ['image/png', 25], ['image/webp', 25], ['image/gif', 25],
-  ['image/avif', 25], ['video/mp4', 160], ['video/webm', 160]
+  ['image/avif', 25], ['image/bmp', 25], ['video/mp4', 160], ['video/webm', 160]
 ]);
 const playback = new Map();
 if (platform.playbackHosts) {
@@ -168,7 +168,7 @@ async function bridge(path, method, payload, fileName) {
   }
   let response;
   try { response = await fetch(base + path, options); }
-  catch { throw new Error('无法连接桌面归档服务。请从收藏大师打开此平台。'); }
+  catch { throw new Error('无法连接桌面归档服务。请从归仓打开此平台。'); }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || '本地归档失败。');
   return result;
@@ -177,7 +177,7 @@ async function bridge(path, method, payload, fileName) {
 async function checkVault() {
   try {
     const { vault } = await bridge('/check', 'POST');
-    elements.connection.textContent = 'Obsidian 笔记库 · ' + vault;
+    elements.connection.textContent = '笔记库 · ' + vault;
   } catch (error) {
     elements.connection.textContent = error.message;
     throw error;
@@ -371,7 +371,9 @@ async function detailFor(note) {
 
 async function attachment(url, prefix) {
   try {
-    const response = await fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(45000),
+    // 视频 CDN 常用跳转分发，平台可声明 followMediaRedirects；视频下载时间放宽到 5 分钟。
+    const response = await fetch(url, { credentials: 'omit', redirect: prefix === 'video/' && platform.followMediaRedirects ? 'follow' : 'error',
+      signal: AbortSignal.timeout(prefix === 'video/' ? 300000 : 45000),
       ...(platform.imageReferrerPolicy ? { referrerPolicy: platform.imageReferrerPolicy } : {}) });
     const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
     const max = (types.get(type) || 0) * 1024 * 1024;
@@ -436,7 +438,7 @@ async function save(row, vault) {
     row.label.textContent = detail.title;
     const job = await bridge('/archive/start', 'POST', {
       id: detail.id, title: detail.title, text: detail.text, author: detail.author, video: detail.video,
-      expectedImages: detail.images.length, tags: row.note.tags,
+      expectedImages: detail.images.length, tags: row.note.tags, folder: detail.folder ?? row.note.folder,
       source: detail.source || (detail.url ? new URL(detail.url).origin + new URL(detail.url).pathname : ''), vault
     });
     if (job.duplicate) return null;
@@ -450,10 +452,21 @@ async function save(row, vault) {
     for (const [index, url] of detail.images.entries()) {
       row.result.textContent = '保存图片 ' + (index + 1) + ' / ' + detail.images.length + '…';
       const blob = await attachment(url, 'image/');
-      if (blob) embeds[index] = (await bridge(jobPath + '/media', 'PUT', blob)).embed;
+      if (blob) embeds[index] = (await bridge(jobPath + '/media', 'PUT', blob)).link;
     }
     // 排好版的正文中，图片以 <<cm-image:N>> 占位：保存成功的换成本地附件，失败的保留原图链接。
-    const body = detail.markdown?.replace(/<<cm-image:(\d+)>>/g, (_, index) => embeds[index] ? '![[' + embeds[index] + ']]'
+    // 笔记里的附件文件以 <<cm-file:N>> 占位：下载成功换成本地链接，失败时写明文件名。
+    const fileLinks = [];
+    for (const [index, file] of (detail.files ?? []).entries()) {
+      row.result.textContent = '保存附件 ' + (index + 1) + ' / ' + detail.files.length + '…';
+      try {
+        const blob = await platform.fetchFile(file);
+        if (blob) fileLinks[index] = (await bridge(jobPath + '/media', 'PUT', blob, file.name)).link;
+      } catch { /* 保留文件名提示 */ }
+    }
+    const withFiles = detail.markdown?.replace(/<<cm-file:(\d+)>>/g, (_, index) => fileLinks[index] ||
+      '（附件：' + String(detail.files?.[index]?.name ?? '未命名').replace(/[\[\]\\]/g, ' ') + '，未能下载）');
+    const body = withFiles?.replace(/<<cm-image:(\d+)>>/g, (_, index) => embeds[index] ? embeds[index]
       : detail.images[index] ? '![](' + detail.images[index].replace(/[()\s<>]/g, encodeURIComponent) + ')' : '');
     if (detail.videoUrl) {
       row.result.textContent = '保存视频…';
@@ -500,7 +513,7 @@ async function run(automatic) {
   let saved = 0, skipped = 0, failed = 0, complete = true, stopped = '';
   try {
     const { vault, ids } = await bridge('/archive/catalog', 'POST');
-    elements.connection.textContent = 'Obsidian 笔记库 · ' + vault;
+    elements.connection.textContent = '笔记库 · ' + vault;
     const existing = new Set(ids);
     if (automatic) {
       rows.clear();
@@ -585,7 +598,7 @@ async function showSchedule() {
   const { enabled, waiting, startedAt, nextAt, last, token } = await bridge('/schedule/status', 'POST');
   elements.schedule.checked = enabled;
   const time = value => new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(value);
-  let next = '浏览器和收藏大师运行时检查。';
+  let next = '浏览器和归仓运行时检查。';
   if (enabled && Number.isFinite(nextAt)) {
     next = nextAt > Date.now() ? '下次检查约 ' + time(nextAt) + '。' : '定时检查已到点。';
     if (waiting) next = '等待归档页开始检查。' + next;

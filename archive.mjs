@@ -11,7 +11,7 @@ import { mergeMp4 } from './media-tools.mjs';
 export const archivePort = 17483;
 const limits = new Map([
   ['image/jpeg', ['jpg', 25]], ['image/png', ['png', 25]],
-  ['image/webp', ['webp', 25]], ['image/gif', ['gif', 25]], ['image/avif', ['avif', 25]],
+  ['image/webp', ['webp', 25]], ['image/gif', ['gif', 25]], ['image/avif', ['avif', 25]], ['image/bmp', ['bmp', 25]],
   ['video/mp4', ['mp4', 160]], ['video/webm', ['webm', 160]],
   ['audio/mpeg', ['mp3', 80]], ['audio/ogg', ['ogg', 80]], ['audio/wav', ['wav', 80]],
   ['application/pdf', ['pdf', 80]]
@@ -19,6 +19,7 @@ const limits = new Map([
 const fileLimit = 300 * 1024 * 1024;
 const archiveId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 const assetLimit = 30;
+const namedFilePlugins = new Set(['wechat', 'youdao', 'yinxiang']);
 
 export function extensionId(manifestPath) {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -38,9 +39,11 @@ function selectedVault(settingsFile) {
   let selected;
   try { selected = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).Vault; } catch { /* display the normal setup hint */ }
   if (typeof selected !== 'string' || !path.isAbsolute(selected))
-    throw new Error('请先在桌面工具里选择 Obsidian 笔记库。');
+    throw new Error('请先在桌面工具里选择笔记库目录。');
   let vault;
   try { vault = fs.realpathSync(selected); } catch { throw new Error('找不到已选笔记库，请在桌面工具中重新选择。'); }
+  if (!fs.statSync(vault).isDirectory()) throw new Error('笔记库必须是一个文件夹，请在桌面工具中重新选择。');
+  // 归档记录按笔记库区分：Obsidian 登记过的目录沿用它的笔记库 ID（保留已有记录），否则用目录路径生成 ID，不要求安装 Obsidian。
   let vaultId;
   try {
     const indexFile = path.join(process.env.APPDATA ?? '', 'obsidian', 'obsidian.json');
@@ -48,8 +51,8 @@ function selectedVault(settingsFile) {
     vaultId = Object.entries(index.vaults ?? {}).find(([, entry]) => {
       try { return fs.realpathSync(entry.path).toLowerCase() === vault.toLowerCase(); } catch { return false; }
     })?.[0];
-  } catch { /* Obsidian has not registered a vault */ }
-  if (!vaultId) throw new Error('请先在 Obsidian 中打开此目录作为笔记库。');
+  } catch { /* Obsidian 未安装或未登记此目录 */ }
+  vaultId ??= 'dir-' + crypto.createHash('sha256').update(vault.toLowerCase()).digest('hex').slice(0, 16);
   return { id: vaultId, root: vault };
 }
 
@@ -66,8 +69,8 @@ async function readJson(request) {
 }
 
 function archiveRoot(vault, plugin, create = false) {
-  if (!create) return path.join(vault, '收藏大师', plugin.name);
-  return childFolder(childFolder(vault, '收藏大师'), plugin.name);
+  if (!create) return path.join(vault, plugin.name);
+  return childFolder(vault, plugin.name);
 }
 
 export function validSourceName(name) {
@@ -112,8 +115,17 @@ function metadata(value, plugin) {
     video: value.video === true,
     expectedImages: Number.isInteger(value.expectedImages) ? Math.max(0, Math.min(25, value.expectedImages)) : 0,
     tags: Array.isArray(value.tags) ? value.tags.filter(tag => typeof tag === 'string' &&
-      /^[\p{L}\p{N}_/-]{1,48}$/u.test(tag)).slice(0, 16) : []
+      /^[\p{L}\p{N}_/-]{1,48}$/u.test(tag)).slice(0, 16) : [],
+    folder: folderPath(value.folder)
   };
+}
+
+// 扩展可提交原平台的文件夹层级（如有道云笔记的目录、印象笔记的笔记本），笔记按层级保存在「收藏」下的子文件夹里。
+function folderPath(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter(part => typeof part === 'string').map(part => part
+    .replace(/[<>:"/\\|?*\[\]#^\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60).replace(/^[. ]+|[. ]+$/g, ''))
+    .filter(part => part && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part)).slice(0, 8);
 }
 
 // 微信文件保留原文件名，去掉 Windows 和 Obsidian 链接不允许的字符。
@@ -126,7 +138,22 @@ function originalName(header) {
 }
 
 function embedPath(job, name) {
-  return '../附件/' + job.folder + '/' + name;
+  return '../'.repeat(job.note.folder.length + 1) + '附件/' + job.folder + '/' + name;
+}
+
+// 附件用标准 Markdown 写法 ![](相对路径)，Obsidian、VS Code、Typora 都能显示。中文保留原样，只编码会破坏链接的字符。
+export function linkPath(value) {
+  return value.replace(/[%\s()<>\[\]#?^|\\`]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
+}
+
+// 图片和视频嵌入显示；其他附件（PDF、文档等）写成普通链接，显示原文件名。
+function mediaLink(job, name) {
+  const target = linkPath(embedPath(job, name));
+  // 视频：Obsidian 认 ![](…) 显示播放器；VS Code 预览不认，下一行再给一个链接，点开用它自带的媒体预览播放。
+  if (/\.(?:mp4|webm|mov|m4v)$/i.test(name)) return '![](' + target + ')\n[▶ 打开视频](' + target + ')';
+  if (/\.(?:png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(name)) return '![](' + target + ')';
+  const label = name.replace(/^\d+-/, '').replace(/[\[\]\\]/g, ' ').trim() || name;
+  return '[📎 ' + label + '](' + target + ')';
 }
 
 function markdown(job, time) {
@@ -152,10 +179,10 @@ function markdown(job, time) {
     lines.push('', safeText);
   }
   // 扩展提交排好版的正文时，图片已嵌在正文中，附件区只列出正文未引用的文件。
-  const unlisted = job.body ? files.filter(file => !job.body.includes(embedPath(job, file.name) + ']]')) : files;
+  const unlisted = job.body ? files.filter(file => !job.body.includes(mediaLink(job, file.name))) : files;
   if (unlisted.length) {
     lines.push('', '## 附件', '');
-    for (const file of unlisted) lines.push('![[' + embedPath(job, file.name) + ']]');
+    for (const file of unlisted) lines.push(mediaLink(job, file.name));
   }
   return { body: lines.join('\n') + '\n', images: pictures.length, video: videos.length > 0 };
 }
@@ -192,7 +219,7 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
     const extension = chromiumId ?? resolveOrigin?.(origin);
     const plugin = builtin.get(extension) || (chromiumId ? readExternalClients(clientsFile, builtin).find(client => client.id === chromiumId) : null);
     if (request.headers.host !== '127.0.0.1:' + server.address()?.port || !plugin) {
-      send(403, { error: '此扩展未接入收藏大师。' });
+      send(403, { error: '此扩展未接入归仓。' });
       return;
     }
     response.setHeader('Access-Control-Allow-Origin', origin);
@@ -251,7 +278,7 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
         await history.ensure(vault, allClients());
         if (history.has(vault, plugin, note.id)) { send(200, { duplicate: true }); return; }
         const directory = archiveRoot(vault.root, plugin, true);
-        const notes = childFolder(directory, '收藏');
+        const notes = note.folder.reduce(childFolder, childFolder(directory, '收藏'));
         const suffix = ' - ' + note.id + '.md';
         if (jobs.size >= 30) throw new Error('归档队列已满，请稍后重试。');
         if ([...jobs.values()].some(job => job.vault.id === vault.id && job.plugin.id === plugin.id && job.note.id === note.id))
@@ -278,7 +305,8 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
       if ((action === 'media' || track) && request.method === 'PUT') {
         const type = request.headers['content-type'];
         const trackType = action === 'audio-track' ? 'audio/mp4' : 'video/mp4';
-        const original = !track && plugin.key === 'wechat' && type === 'application/octet-stream' ? originalName(request.headers['x-file-name']) : '';
+        // 微信文件和笔记平台的附件（PDF、Office 文档等）按原文件名保存。
+        const original = !track && namedFilePlugins.has(plugin.key) && type === 'application/octet-stream' ? originalName(request.headers['x-file-name']) : '';
         const limit = original ? ['', fileLimit / 1048576] : track ? (type === trackType && !job.tracks.has(action) ? ['mp4', action === 'audio-track' ? 40 : 150] : null) : limits.get(type);
         if (!limit || job.files.length >= assetLimit)
           throw new Error('附件格式不支持或超过数量限制。');
@@ -306,7 +334,7 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
           job.updated = Date.now();
           job.busy = false;
         }
-        send(200, track ? { saved: true } : { saved: true, embed: embedPath(job, name) });
+        send(200, track ? { saved: true } : { saved: true, embed: embedPath(job, name), link: mediaLink(job, name) });
         return;
       }
       if (action === 'mux' && request.method === 'POST') {

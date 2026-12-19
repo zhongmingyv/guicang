@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "归仓 · 印象笔记",
+  "version": "1.0.0",
+  "description": "将印象笔记里的笔记保存到笔记库。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwAaqW+CLyTcAugWXCuBmdd9mcrT0LONkCF+FSAYoDvjJrCMluhdOylIisU0bU4iDYNFCoQU4eSE/eohleVAaOfAfpr6uBiWlqufJgTaZMSqrpW+mZxuHIinsAvynbtMcEuKlskaWJxOpBKBoLq71zEyhP3SXC4z5+whXsiJNl9Av48hnf1N9CY7XSCpJvGYzstKyuJWe6Y2AZ7Z91bS3sOUTNJ0MovzOCMh9dpdfPie9SaZWR2eTyAtQPU+juKYPe1Qt5Thvs4qCmzfw1fFVPPMLli+IrbDDLSy6CorDeCfHKUbTZwM1+D9eByeEb42e7kcCCnZi2gpfIqZ00teIFwIDAQAB",
+  "permissions": [
+    "scripting",
+    "storage",
+    "cookies"
+  ],
+  "host_permissions": [
+    "https://app.yinxiang.com/*",
+    "https://*.yinxiang.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "同步印象笔记到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

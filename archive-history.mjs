@@ -91,8 +91,11 @@ async function readArchive(root, filename, plugins, archiveRoot) {
     const body = tail.toString('utf8', 0, written.bytesRead);
     const media = [];
     const prefix = '附件/';
-    for (const embed of body.matchAll(/^!\[\[([^|\]\r\n]+)(?:\|[^\]\r\n]*)?\]\]/gm)) {
-      const link = embed[1].replace(/\\/g, '/');
+    // 附件引用有两种写法：旧笔记的 ![[路径]] 和现在的标准 Markdown ![](编码后的路径)。
+    for (const embed of body.matchAll(/^!(?:\[\[([^|\]\r\n]+)(?:\|[^\]\r\n]*)?\]\]|\[[^\]\r\n]*\]\(<?([^)\s>]+)>?\))/gm)) {
+      let link = embed[1] ?? embed[2];
+      if (embed[2]) try { link = decodeURIComponent(link); } catch { continue; }
+      link = link.replace(/\\/g, '/');
       const part = link.lastIndexOf(prefix);
       if (part < 0) continue;
       const managed = link.slice(part + prefix.length);

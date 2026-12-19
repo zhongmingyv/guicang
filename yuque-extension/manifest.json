@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "归仓 · 语雀",
+  "version": "1.0.0",
+  "description": "将语雀知识库里的全部文档保存到笔记库。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqmjcCeluLRdhNnU5R7Z/yaJy2zc4rwi4JtHT0bTF2zwCvOt9vXY7K2CoatE9pFCECh9I1CO/sr4hxN4TzJlvuX76faUKoLd0RmV6weXwJPdxUVJi71kKlnPBU5PlafdkIaxoM3JZqELrkaarOh4+in1jahf3SNWkDckROD3v2ITrEOOdlr9rBiKvz2qaDsPcvL+g748DotXvQnin8H1Vzb/zdgQt56UWXJthueR2xEVbArcqJrQlMPXg4mZd8toAKn8z1uCnlgZ5UuoG8AJGM6BRlPtYLdnJOKvAuqfazJ/fqEu+pCQYWOUf+Ztv8LDWdfSB+vHPggIwCjwJYeByVQIDAQAB",
+  "permissions": [
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*.yuque.com/*",
+    "https://*.nlark.com/*",
+    "https://*.alipayobjects.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "同步语雀文档到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "归仓 · 今日头条",
+  "version": "1.0.0",
+  "description": "将今日头条收藏的文章和微头条保存到笔记库。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA26BE37Jd4QsEAwPzj+UkuefbvMsIyByfAjuhI4ciHzs6GNg6qCt/C3nVI2EhE5EuPRrKlAmp8PZaHmTdla7rwEAgSbk8CieG1tWoAghLEbp+NWND0XaL9epZ+HvIs5iDYUTUDDjEVUyhqm4wkaHvKGcvTi9FUBqsnK07Y/oHFSRMKX3CwLYqoBreoEauE2IZ0YvFaQrzOvi8ZEgEo/Q4TV8ubyqjyXCXNLYmJ/4GtWozVA+yu4n3ol2IHsn6f6mTjfppoFzEnImMHOicyciUHSlnLqcBAOTgHWOtQeYkeFZgkgNVAKhl5BPdlbT6aqQbHOG/kt2p7cKQRMfVWFGUqwIDAQAB",
+  "permissions": [
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "同步今日头条收藏到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

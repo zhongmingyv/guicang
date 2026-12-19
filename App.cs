@@ -28,16 +28,18 @@ namespace EdgeObsidian
             string identifier;
             using (var sha = SHA256.Create())
                 identifier = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(AppDomain.CurrentDomain.BaseDirectory))).Replace('\\', '_');
+            // 窗口可能缩在托盘里：再次启动时通知已运行的实例显示窗口。
+            using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\EdgeObsidian-show-" + identifier))
             using (var singleton = new Mutex(true, @"Local\EdgeObsidian-" + identifier, out first))
             {
                 if (!first)
                 {
-                    MessageBox.Show("请使用已打开的收藏大师窗口。", "收藏大师");
+                    show.Set();
                     return;
                 }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new MainWindow(args.Contains("--open-edge", StringComparer.Ordinal)));
+                Application.Run(new MainWindow(args.Contains("--open-edge", StringComparer.Ordinal), show));
             }
         }
     }
@@ -54,30 +56,44 @@ namespace EdgeObsidian
         private readonly string settingsFile;
         private readonly AppSettings settings;
         private readonly Label browserStatus, vaultStatus, archiveStatus;
-        private readonly ComboBox vault;
+        private readonly TextBox vault;
         private readonly Button archiveButton;
         private static readonly string[][] Platforms = {
             new[] { "xhs", "小红书" }, new[] { "douyin", "抖音" },
             new[] { "bilibili", "哔哩哔哩" }, new[] { "wechat", "微信文件传输助手" },
             new[] { "zhihu", "知乎" }, new[] { "csdn", "CSDN" },
-            new[] { "tieba", "百度贴吧" }
+            new[] { "tieba", "百度贴吧" }, new[] { "toutiao", "今日头条" },
+            new[] { "yuque", "语雀" }, new[] { "yinxiang", "印象笔记" },
+            new[] { "youdao", "有道云笔记" }, new[] { "bookmarks", "浏览器书签" }
         };
         private static readonly string[][] Browsers = {
-            new[] { "edge", "Microsoft Edge" }, new[] { "chrome", "Chrome for Testing" }, new[] { "firefox", "Firefox" }
+            new[] { "edge", "Microsoft Edge", "https://www.microsoft.com/zh-cn/edge/download" },
+            new[] { "chrome", "Chrome for Testing", "https://googlechromelabs.github.io/chrome-for-testing/" },
+            new[] { "firefox", "Firefox", "https://www.mozilla.org/zh-CN/firefox/new/" },
+            new[] { "qq", "QQ浏览器", "https://browser.qq.com/" }
         };
+        private const string Website = "https://www.echoshorts.win";
+        private const string FeedbackMail = "supports@echoshorts.win";
         private const string BrowserHint = "点平台按钮，在所选浏览器中打开网站和归档页。";
         private Process browserWorker;
-        private bool refreshing;
+        private NotifyIcon tray;
+        private RegisteredWaitHandle showWait;
+        private bool exiting, trayHintShown, updating;
+        private readonly LinkLabel updateLink;
+        private System.Windows.Forms.Timer updateTimer;
+        private UpdateInfo pendingUpdate;
 
-        internal MainWindow(bool openEdge)
+        internal MainWindow(bool openEdge, EventWaitHandle show)
         {
             settingsFile = Path.Combine(root, "state", "settings.json");
             settings = ReadSettings();
             if (!Browsers.Any(choice => choice[0] == settings.Browser)) settings.Browser = "edge";
-            Text = "收藏大师";
+            Text = "归仓";
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(720, 574);
-            MinimumSize = new Size(680, 579);
+            // 平台按钮每行 3 个，每多一行窗口加高 44。
+            int extra = ((Platforms.Length + 2) / 3 - 3) * 44;
+            ClientSize = new Size(720, 610 + extra);
+            MinimumSize = new Size(680, 615 + extra);
             BackColor = Color.FromArgb(243, 244, 249);
             ForeColor = Ink;
             Font = new Font("Microsoft YaHei UI", 9F);
@@ -86,7 +102,7 @@ namespace EdgeObsidian
             var layout = Grid(1, 4);
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 94));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 136));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 256));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 256 + extra));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(layout);
 
@@ -94,22 +110,24 @@ namespace EdgeObsidian
             header.BackColor = Ink;
             header.Padding = new Padding(24, 14, 24, 14);
             header.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
-            header.Controls.Add(Label("收藏大师", 19F, FontStyle.Bold, Color.White), 0, 0);
-            header.Controls.Add(Label("将浏览器收藏和扩展传入的内容保存到 Obsidian。", 9.5F, FontStyle.Regular, Color.FromArgb(224, 224, 242)), 0, 1);
+            header.Controls.Add(Label("归仓", 19F, FontStyle.Bold, Color.White), 0, 0);
+            header.Controls.Add(Label("将浏览器收藏和扩展传入的内容保存到本地笔记库。", 9.5F, FontStyle.Regular, Color.FromArgb(224, 224, 242)), 0, 1);
             layout.Controls.Add(header, 0, 0);
 
+            // 笔记库就是一个本地文件夹，不要求安装 Obsidian。
             var destination = Card(2, 3, 14);
             destination.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             destination.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
             destination.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
             destination.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-            var heading = Label("Obsidian 笔记库", 11F, FontStyle.Bold, Ink);
+            var heading = Label("笔记库", 11F, FontStyle.Bold, Ink);
             destination.Controls.Add(heading, 0, 0);
             destination.SetColumnSpan(heading, 2);
-            vault = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 4, 6, 4), AccessibleName = "Obsidian 笔记库" };
+            vault = new TextBox { Dock = DockStyle.Fill, ReadOnly = true, BackColor = Color.White, Margin = new Padding(0, 6, 6, 4),
+                AccessibleName = "笔记库目录" };
             destination.Controls.Add(vault, 0, 1);
-            var manage = Button("管理笔记库", false);
-            destination.Controls.Add(manage, 1, 1);
+            var choose = Button("选择…", false);
+            destination.Controls.Add(choose, 1, 1);
             vaultStatus = Label("", 9F, FontStyle.Regular, Muted);
             destination.Controls.Add(vaultStatus, 0, 2);
             destination.SetColumnSpan(vaultStatus, 2);
@@ -125,17 +143,22 @@ namespace EdgeObsidian
             browser.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var browserHeading = Label("打开平台", 11F, FontStyle.Bold, Ink);
             browser.Controls.Add(browserHeading, 0, 0);
-            browser.SetColumnSpan(browserHeading, columns - 1);
-            var connect = Button("接入第三方扩展", false);
-            connect.Font = new Font("Microsoft YaHei UI", 8.5F);
-            connect.Margin = new Padding(5, 2, 0, 2);
-            browser.Controls.Add(connect, columns - 1, 0);
+            browser.SetColumnSpan(browserHeading, columns);
             browserStatus = Label(BrowserHint, 9F, FontStyle.Regular, Muted);
+            // 浏览器选项比平台按钮的列数多，单独排成一行。
+            var choices = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, WrapContents = false };
+            browser.Controls.Add(choices, 0, 1);
+            browser.SetColumnSpan(choices, columns);
+            // 单选按钮必须放在同一个容器里才会互斥。没安装的浏览器：单选按钮不可选，名字是下载链接。
+            var installed = Browsers.Where(choice => FindBrowser(choice[0]) != null).Select(choice => choice[0]).ToList();
+            if (!installed.Contains(settings.Browser) && installed.Count > 0) settings.Browser = installed[0];
             for (int index = 0; index < Browsers.Length; index++)
             {
                 var choice = Browsers[index];
-                var radio = new RadioButton { Text = choice[1], Checked = choice[0] == settings.Browser,
-                    Dock = DockStyle.Fill, Margin = Padding.Empty, Cursor = Cursors.Hand };
+                bool available = installed.Contains(choice[0]);
+                var radio = new RadioButton { Text = available ? choice[1] : "", Checked = available && choice[0] == settings.Browser,
+                    Enabled = available, AutoSize = true, Margin = new Padding(0, 7, available ? 22 : 0, 0),
+                    Cursor = available ? Cursors.Hand : Cursors.Default, AccessibleName = choice[1] };
                 radio.CheckedChanged += delegate
                 {
                     if (!radio.Checked) return;
@@ -143,50 +166,319 @@ namespace EdgeObsidian
                     SetBrowserStatus(BrowserHint, Muted);
                     SaveBrowserSettings();
                 };
-                browser.Controls.Add(radio, index, 1);
+                choices.Controls.Add(radio);
+                if (!available)
+                {
+                    var download = new LinkLabel { Text = choice[1] + "（点击下载）", AutoSize = true,
+                        Margin = new Padding(0, 9, 22, 0), LinkColor = Accent };
+                    // Chrome for Testing 由工具自己下载安装到工具目录；其他浏览器打开官网下载页。
+                    if (choice[0] == "chrome")
+                        download.LinkClicked += delegate { InstallChrome(radio, download); };
+                    else download.LinkClicked += delegate { OpenUrl(choice[2]); };
+                    choices.Controls.Add(download);
+                }
             }
             for (int index = 0; index < Platforms.Length; index++)
             {
                 var key = Platforms[index][0];
                 var platform = Button(Platforms[index][1], true);
                 platform.Margin = new Padding(index % columns == 0 ? 0 : 6, 5, 0, 5);
-                platform.Click += delegate { OpenPlatform(settings.Browser, key); };
+                if (key == "bookmarks")
+                {
+                    // 书签按钮弹出菜单：同步本机 Edge / Chrome 书签，或导入其他浏览器导出的 HTML 书签文件。
+                    platform.Text += " ▾";
+                    var bookmarkMenu = new ContextMenuStrip();
+                    bookmarkMenu.Items.Add("同步 Edge / Chrome 书签", null, delegate { SyncBookmarks(true); });
+                    bookmarkMenu.Items.Add("导入 HTML 书签文件…", null, delegate { ImportBookmarks(); });
+                    platform.Click += delegate { bookmarkMenu.Show(platform, new Point(0, platform.Height)); };
+                }
+                else platform.Click += delegate { OpenPlatform(settings.Browser, key); };
                 browser.Controls.Add(platform, index % columns, 2 + index / columns);
             }
             browser.Controls.Add(browserStatus, 0, rows + 2);
             browser.SetColumnSpan(browserStatus, columns);
             layout.Controls.Add(browser, 0, 2);
 
-            var footer = Grid(2, 2);
+            var footer = Grid(2, 3);
             footer.Margin = new Padding(33, 0, 24, 12);
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 137));
             footer.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+            footer.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            footer.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             footer.Controls.Add(Label("最近归档", 9.5F, FontStyle.Bold, Ink), 0, 0);
             archiveStatus = Label("等待归档", 9F, FontStyle.Regular, Muted);
             footer.Controls.Add(archiveStatus, 0, 1);
-            archiveButton = Button("打开笔记库", false);
-            archiveButton.Margin = new Padding(8, 7, 0, 7);
+            archiveButton = Button("打开笔记库 ▾", false);
+            archiveButton.Margin = new Padding(8, 7, 0, 3);
             footer.Controls.Add(archiveButton, 1, 0);
             footer.SetRowSpan(archiveButton, 2);
+            var about = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, WrapContents = false };
+            var feedback = new LinkLabel { Text = "意见反馈：" + FeedbackMail, AutoSize = true, LinkColor = Accent, Margin = new Padding(0, 12, 18, 0) };
+            feedback.LinkArea = new LinkArea(5, FeedbackMail.Length);
+            feedback.LinkClicked += delegate { OpenUrl("mailto:" + FeedbackMail + "?subject=" + Uri.EscapeDataString("归仓 意见反馈")); };
+            about.Controls.Add(feedback);
+            var versionText = "版本 " + Updater.Current + " · ";
+            updateLink = new LinkLabel { Text = versionText + "检查更新", AutoSize = true, LinkColor = Accent, Margin = new Padding(0, 12, 0, 0) };
+            updateLink.LinkArea = new LinkArea(versionText.Length, 4);
+            updateLink.LinkClicked += delegate { if (pendingUpdate != null) OfferUpdate(pendingUpdate); else CheckForUpdate(true); };
+            about.Controls.Add(updateLink);
+            footer.Controls.Add(about, 0, 2);
+            var website = Button("打开官网", false);
+            website.Margin = new Padding(8, 6, 0, 6);
+            website.Click += delegate { OpenUrl(Website); };
+            footer.Controls.Add(website, 1, 2);
             layout.Controls.Add(footer, 0, 3);
 
-            RefreshVaults();
-            Activated += delegate { RefreshVaults(); };
-            vault.DropDown += delegate { RefreshVaults(); };
-            vault.SelectedIndexChanged += delegate { if (!refreshing) SelectVault(vault.SelectedItem as string); };
-            manage.Click += delegate
-            {
-                try { Process.Start(new ProcessStartInfo("obsidian://choose-vault") { UseShellExecute = true }); }
-                catch (System.ComponentModel.Win32Exception) { SetVaultStatus("Windows 未能打开 Obsidian。", ErrorColor); }
-            };
-            connect.Click += delegate { ConnectExtension(); };
-            archiveButton.Click += delegate { OpenArchive(); };
+            var openMenu = new ContextMenuStrip();
+            openMenu.Items.Add("用 Obsidian 打开", null, delegate { OpenVaultWith("obsidian"); });
+            openMenu.Items.Add("用 VS Code 打开", null, delegate { OpenVaultWith("vscode"); });
+            openMenu.Items.Add("在文件资源管理器中打开", null, delegate { OpenVaultWith("explorer"); });
+            archiveButton.Click += delegate { openMenu.Show(archiveButton, new Point(0, archiveButton.Height)); };
+            choose.Click += delegate { ChooseVault(); };
+            InitializeVault();
             Shown += delegate
             {
                 if (openEdge) OpenPlatform("edge", null);
                 else if (!settings.ArchiveInitialized) OpenPlatform(settings.Browser, null);
+                // 书签清单只在内容变化时改写，启动时顺便同步一次。
+                SyncBookmarks(false);
             };
+            // 安装版每次启动稍等片刻都检查一次更新（不受 24 小时限制）；之后每小时看一次是否已满 24 小时。
+            if (Updater.Installed(root))
+            {
+                bool startup = true;
+                updateTimer = new System.Windows.Forms.Timer { Interval = 20 * 1000 };
+                updateTimer.Tick += delegate
+                {
+                    updateTimer.Interval = 60 * 60 * 1000;
+                    if (startup || DateTime.UtcNow - Updater.LastCheck(root) >= TimeSpan.FromHours(24)) CheckForUpdate(false);
+                    startup = false;
+                };
+                updateTimer.Start();
+            }
+            SetupTray(show);
+        }
+
+        private void CheckForUpdate(bool manual)
+        {
+            if (updating) return;
+            updating = true;
+            if (manual) SetBrowserStatus("正在检查更新…", Muted);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                UpdateInfo info = null;
+                Exception failure = null;
+                try { info = Updater.Check(); }
+                catch (Exception error) { failure = error; }
+                if (failure == null) Updater.MarkChecked(root);
+                OnUi(() =>
+                {
+                    updating = false;
+                    if (failure != null)
+                    {
+                        if (manual) SetBrowserStatus("检查更新失败：" + failure.Message, ErrorColor);
+                        return;
+                    }
+                    if (info == null)
+                    {
+                        if (manual) SetBrowserStatus("已是最新版本（" + Updater.Current + "）。", Success);
+                        return;
+                    }
+                    // 窗口底部常驻「发现新版本」链接，直到更新完成；弹框或托盘气泡没看到也不会错过。
+                    bool known = pendingUpdate != null && pendingUpdate.Version == info.Version;
+                    pendingUpdate = info;
+                    ShowUpdateAvailable(info);
+                    if (!Visible && !manual)
+                    {
+                        if (!known) tray.ShowBalloonTip(8000, "归仓有新版本 " + info.Version, "点这里查看并更新。", ToolTipIcon.Info);
+                        return;
+                    }
+                    if (manual || !known) OfferUpdate(info);
+                });
+            });
+        }
+
+        private void ShowUpdateAvailable(UpdateInfo info)
+        {
+            var text = "版本 " + Updater.Current + " · ";
+            var link = "发现新版本 " + info.Version + "，点击更新";
+            updateLink.Text = text + link;
+            updateLink.LinkArea = new LinkArea(text.Length, link.Length);
+            updateLink.LinkColor = ErrorColor;
+            updateLink.Font = new Font(updateLink.Font, FontStyle.Bold);
+        }
+
+        private readonly object logLock = new object();
+
+        // 追加一行到 state\worker.log；超过 1 MB 时先改名为 worker.old.log。
+        private void WorkerLog(string line)
+        {
+            try
+            {
+                lock (logLock)
+                {
+                    var file = Path.Combine(root, "state", "worker.log");
+                    Directory.CreateDirectory(Path.GetDirectoryName(file));
+                    if (File.Exists(file) && new FileInfo(file).Length > 1024 * 1024)
+                    {
+                        var old = Path.Combine(root, "state", "worker.old.log");
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(file, old);
+                    }
+                    File.AppendAllText(file, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + line + "\r\n", new UTF8Encoding(false));
+                }
+            }
+            catch (Exception) { /* 日志写不进去不影响使用 */ }
+        }
+
+        private void OfferUpdate(UpdateInfo info)
+        {
+            if (updating) return;
+            if (!Updater.Installed(root))
+            {
+                SetBrowserStatus("有新版本 " + info.Version + "。当前是开发目录里的程序，请从官网下载安装包。", Muted);
+                return;
+            }
+            var message = "发现新版本 " + info.Version + "（当前 " + Updater.Current + "）。" +
+                (String.IsNullOrWhiteSpace(info.Notes) ? "" : "\n\n" + info.Notes) +
+                "\n\n现在更新吗？更新时会关闭归仓和它打开的浏览器窗口，装好后自动重新打开。";
+            if (MessageBox.Show(this, message, "归仓 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
+            updating = true;
+            SetBrowserStatus("正在下载新版本…", Muted);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string installer = null;
+                Exception failure = null;
+                try { installer = Updater.Download(info, percent => OnUi(() => SetBrowserStatus("正在下载新版本… " + percent + "%", Muted))); }
+                catch (Exception error) { failure = error; }
+                OnUi(() =>
+                {
+                    updating = false;
+                    if (failure != null)
+                    {
+                        SetBrowserStatus("下载更新失败：" + failure.Message, ErrorColor);
+                        return;
+                    }
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo(installer, "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS") { UseShellExecute = true });
+                    }
+                    catch (Exception error)
+                    {
+                        SetBrowserStatus("无法启动安装程序：" + error.Message, ErrorColor);
+                        return;
+                    }
+                    // 先结束浏览器启动工具（它使用安装目录里的 node.exe），再退出，让安装程序替换文件。
+                    try { if (browserWorker != null && !browserWorker.HasExited) browserWorker.Kill(); }
+                    catch (Exception) { /* 安装程序会再关闭占用文件的程序 */ }
+                    exiting = true;
+                    Close();
+                });
+            });
+        }
+
+        // 点右上角关闭只隐藏到系统托盘；托盘图标双击显示窗口，右键菜单可显示或退出。
+        private void SetupTray(EventWaitHandle show)
+        {
+            // 图标编译时嵌入为资源 guicang.ico：窗口用多尺寸图标，托盘取小图标尺寸，避免缩放发糊。
+            Icon trayIcon = null;
+            try
+            {
+                using (var stream = typeof(MainWindow).Assembly.GetManifestResourceStream("guicang.ico"))
+                    if (stream != null)
+                    {
+                        var data = new MemoryStream();
+                        stream.CopyTo(data);
+                        data.Position = 0;
+                        Icon = new Icon(data);
+                        data.Position = 0;
+                        trayIcon = new Icon(data, SystemInformation.SmallIconSize);
+                    }
+            }
+            catch (Exception) { /* 使用系统图标 */ }
+            if (trayIcon == null) Icon = trayIcon = SystemIcons.Application;
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("显示归仓", null, delegate { ShowFromTray(); });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("退出", null, delegate { exiting = true; Close(); });
+            tray = new NotifyIcon { Icon = trayIcon, Text = "归仓", ContextMenuStrip = menu, Visible = true };
+            tray.DoubleClick += delegate { ShowFromTray(); };
+            tray.BalloonTipClicked += delegate
+            {
+                if (pendingUpdate == null || updating) return;
+                ShowFromTray();
+                OfferUpdate(pendingUpdate);
+            };
+            FormClosing += (sender, args) =>
+            {
+                // 标题栏关闭为 UserClosing，任务栏缩略图等发来的 WM_CLOSE 为 None；关机、任务管理器结束时照常退出。
+                if (exiting || (args.CloseReason != CloseReason.UserClosing && args.CloseReason != CloseReason.None)) return;
+                args.Cancel = true;
+                Hide();
+                if (!trayHintShown)
+                {
+                    trayHintShown = true;
+                    tray.ShowBalloonTip(3000, "归仓仍在运行", "已缩小到系统托盘，定时同步会继续。右键托盘图标可以退出。", ToolTipIcon.Info);
+                }
+            };
+            FormClosed += delegate
+            {
+                tray.Visible = false;
+                tray.Dispose();
+                if (showWait != null) showWait.Unregister(null);
+            };
+            showWait = ThreadPool.RegisterWaitForSingleObject(show, delegate { OnUi(ShowFromTray); }, null, Timeout.Infinite, false);
+        }
+
+        private void ShowFromTray()
+        {
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+        }
+
+        private void SyncBookmarks(bool reportErrors)
+        {
+            if (!Directory.Exists(settings.Vault))
+            {
+                if (reportErrors) SetBrowserStatus("请先选择笔记库目录，再同步浏览器书签。", ErrorColor);
+                return;
+            }
+            try
+            {
+                archiveStatus.Text = BrowserBookmarks.Export(settings.Vault);
+                archiveStatus.ForeColor = Success;
+                if (reportErrors) SetBrowserStatus("浏览器书签已写入笔记库的「浏览器书签」目录。", Success);
+            }
+            catch (Exception error)
+            {
+                if (reportErrors) SetBrowserStatus("书签同步未完成。" + error.Message, ErrorColor);
+            }
+        }
+
+        private void ImportBookmarks()
+        {
+            if (!Directory.Exists(settings.Vault))
+            {
+                SetBrowserStatus("请先选择笔记库目录，再导入书签。", ErrorColor);
+                return;
+            }
+            using (var dialog = new OpenFileDialog { Title = "选择浏览器导出的书签文件",
+                Filter = "HTML 书签文件 (*.html;*.htm)|*.html;*.htm|所有文件 (*.*)|*.*", CheckFileExists = true })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    archiveStatus.Text = BrowserBookmarks.ImportHtml(settings.Vault, dialog.FileName);
+                    archiveStatus.ForeColor = Success;
+                    SetBrowserStatus("书签已导入到笔记库的「浏览器书签」目录。", Success);
+                }
+                catch (Exception error)
+                {
+                    SetBrowserStatus("书签导入未完成。" + error.Message, ErrorColor);
+                }
+            }
         }
 
         private static TableLayoutPanel Grid(int columns, int rows)
@@ -218,48 +510,76 @@ namespace EdgeObsidian
             return button;
         }
 
-        private void RefreshVaults()
+        // 启动时沿用已保存的目录；还没设置过时，若本机 Obsidian 恰好只开着一个笔记库，就默认用它。
+        private void InitializeVault()
         {
-            var entries = VaultCatalog.Read();
-            var paths = entries.Select(entry => entry.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var opened = entries.Where(entry => entry.Open).ToList();
-            var current = VaultCatalog.Resolve(settings.Vault, entries);
-            var selected = current != null ? current.Path
-                : opened.Count == 1 ? opened[0].Path : paths.Count == 1 ? paths[0] : null;
-            refreshing = true;
-            try
+            string location = settings.Vault;
+            if (!Directory.Exists(location))
             {
-                vault.Items.Clear();
-                vault.Items.AddRange(paths.Cast<object>().ToArray());
-                vault.SelectedItem = selected;
+                var entries = VaultCatalog.Read();
+                var opened = entries.Where(entry => entry.Open).ToList();
+                location = opened.Count == 1 ? opened[0].Path : entries.Count == 1 ? entries[0].Path : null;
             }
-            finally { refreshing = false; }
-            SetVault(selected, paths.Count != 0);
+            SetVault(location);
         }
 
-        private void SelectVault(string location)
+        // 旧版本把内容存在笔记库下多一层「收藏大师」目录里；现在直接按来源放在笔记库根目录。
+        // 把旧目录里的内容移上来（同名文件以根目录已有的为准，旧的留在原处），笔记之间的相对链接不受影响。
+        // 同步记录下次读取时会按新位置自动更新。
+        private static string MoveLegacyFolder(string vault)
         {
-            var entries = VaultCatalog.Read();
-            var selected = VaultCatalog.Resolve(location, entries);
-            if (selected == null) { RefreshVaults(); return; }
-            SetVault(selected.Path, true);
+            var legacy = Path.Combine(vault, "收藏大师");
+            if (!Directory.Exists(legacy)) return null;
+            int moved = 0, kept = 0;
+            try { MergeInto(legacy, vault, ref moved, ref kept); }
+            catch (Exception error) { return "旧的「收藏大师」目录没能全部移出：" + error.Message; }
+            return kept == 0 ? "已把旧的「收藏大师」目录里的内容移到笔记库根目录。"
+                : "已把「收藏大师」里的内容移到笔记库根目录，" + kept + " 个同名文件仍留在「收藏大师」里。";
         }
 
-        private void SetVault(string location, bool hasVaults)
+        private static void MergeInto(string source, string target, ref int moved, ref int kept)
+        {
+            foreach (var entry in Directory.GetFileSystemEntries(source))
+            {
+                var destination = Path.Combine(target, Path.GetFileName(entry));
+                bool directory = Directory.Exists(entry);
+                if (directory && Directory.Exists(destination)) MergeInto(entry, destination, ref moved, ref kept);
+                else if (Directory.Exists(destination) || File.Exists(destination)) kept++;
+                else
+                {
+                    if (directory) Directory.Move(entry, destination); else File.Move(entry, destination);
+                    moved++;
+                }
+            }
+            if (Directory.GetFileSystemEntries(source).Length == 0) Directory.Delete(source);
+        }
+
+        private void ChooseVault()
+        {
+            using (var dialog = new FolderBrowserDialog { Description = "选择保存笔记和附件的文件夹（可新建文件夹）", ShowNewFolderButton = true })
+            {
+                if (Directory.Exists(settings.Vault)) dialog.SelectedPath = settings.Vault;
+                if (dialog.ShowDialog(this) == DialogResult.OK) SetVault(dialog.SelectedPath);
+            }
+        }
+
+        private void SetVault(string location)
         {
             var previous = settings.Vault;
+            if (!Directory.Exists(location)) location = null;
             settings.Vault = location;
+            vault.Text = location ?? "";
             try
             {
                 if (!String.Equals(previous, location, StringComparison.Ordinal)) PersistSettings();
-                if (location == null)
-                    SetVaultStatus(hasVaults ? "请选择一个 Obsidian 笔记库。" : "请先在 Obsidian 中打开一个笔记库。", Muted);
-                else
-                    SetVaultStatus("笔记和附件按来源保存到当前笔记库。", Muted);
+                string moved = location == null ? null : MoveLegacyFolder(location);
+                SetVaultStatus(location == null ? "请点「选择…」指定一个文件夹作为笔记库。"
+                    : moved ?? "笔记和附件按来源保存到这个文件夹。", location == null ? ErrorColor : Muted);
             }
             catch (Exception error)
             {
                 settings.Vault = previous;
+                vault.Text = previous ?? "";
                 SetVaultStatus(error.Message, ErrorColor);
             }
             UpdateArchiveButton();
@@ -270,18 +590,84 @@ namespace EdgeObsidian
             archiveButton.Enabled = Directory.Exists(settings.Vault);
         }
 
-        private void OpenArchive()
+        // 用所选程序打开笔记库；程序没装时打开它的下载页。
+        private void OpenVaultWith(string program)
         {
             string directory = settings.Vault;
             if (!Directory.Exists(directory)) return;
-            try { Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true }); }
-            catch (System.ComponentModel.Win32Exception) { SetVaultStatus("Windows 未能打开归档目录。", ErrorColor); }
+            try
+            {
+                if (program == "explorer")
+                {
+                    Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true });
+                    return;
+                }
+                if (program == "vscode")
+                {
+                    string code = FindVsCode();
+                    if (code == null)
+                    {
+                        SetVaultStatus("没有找到 VS Code，已打开下载页。", ErrorColor);
+                        OpenUrl("https://code.visualstudio.com/Download");
+                        return;
+                    }
+                    Process.Start(new ProcessStartInfo(code, "\"" + directory + "\"") { UseShellExecute = false, CreateNoWindow = true });
+                    return;
+                }
+                if (!ObsidianInstalled())
+                {
+                    SetVaultStatus("没有找到 Obsidian，已打开下载页。", ErrorColor);
+                    OpenUrl("https://obsidian.md/download");
+                    return;
+                }
+                var registered = VaultCatalog.Resolve(directory, VaultCatalog.Read());
+                if (registered != null)
+                    OpenUrl("obsidian://open?vault=" + Uri.EscapeDataString(registered.Id));
+                else
+                {
+                    // Obsidian 只能由用户自己把文件夹登记为仓库：复制路径，打开它的仓库选择窗口。
+                    Clipboard.SetText(directory);
+                    OpenUrl("obsidian://choose-vault");
+                    SetVaultStatus("Obsidian 里还没有这个笔记库：在弹出的窗口选「打开本地仓库」，路径已复制，可直接粘贴。", Muted);
+                }
+            }
+            catch (Exception error)
+            {
+                SetVaultStatus("未能打开笔记库。" + error.Message, ErrorColor);
+            }
         }
 
-        private void ConnectExtension()
+        private static bool ObsidianInstalled()
         {
-            using (var dialog = new ClientDialog(Path.Combine(root, "state", "clients.json")))
-                dialog.ShowDialog(this);
+            using (var key = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(@"obsidian\shell\open\command"))
+                if (key != null) return true;
+            return File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Obsidian\Obsidian.exe"));
+        }
+
+        private static string FindVsCode()
+        {
+            foreach (var hive in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
+            using (var key = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\Code.exe"))
+            {
+                string registered = key == null ? null : key.GetValue(null) as string;
+                if (File.Exists(registered)) return registered;
+            }
+            var candidates = new[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Microsoft VS Code\Code.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Microsoft VS Code\Code.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Microsoft VS Code\Code.exe") };
+            var found = candidates.FirstOrDefault(File.Exists);
+            if (found != null) return found;
+            // 其余安装方式（如便携版、Scoop）通常把 code 命令放进 PATH。
+            return (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';')
+                .Select(directory => { try { return Path.Combine(directory.Trim(), "code.cmd"); } catch (ArgumentException) { return null; } })
+                .FirstOrDefault(path => path != null && File.Exists(path));
+        }
+
+        private void OpenUrl(string url)
+        {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (Exception) { SetVaultStatus("Windows 未能打开 " + url, ErrorColor); }
         }
 
         private void OpenPlatform(string browser, string platform)
@@ -292,7 +678,7 @@ namespace EdgeObsidian
                 string name = Browsers.First(choice => choice[0] == browser)[1];
                 if (binary == null)
                 {
-                    SetBrowserStatus(browser == "chrome" ? "缺少随工具携带的 Chrome for Testing，请运行 install-chrome.ps1。" : "没有找到 " + name + "。", ErrorColor);
+                    SetBrowserStatus(browser == "chrome" ? "还没有安装 Chrome for Testing，请点它的「点击下载」。" : "没有找到 " + name + "。", ErrorColor);
                     return;
                 }
                 SetBrowserStatus("正在打开 " + name + "…", Muted);
@@ -300,23 +686,40 @@ namespace EdgeObsidian
                 {
                     if (browserWorker != null) browserWorker.Dispose();
                     var worker = new Process { EnableRaisingEvents = true, StartInfo = new ProcessStartInfo {
-                        FileName = "node.exe", Arguments = "\"" + Path.Combine(root, "edge.mjs") + "\" --desktop",
+                        FileName = NodeBinary(), Arguments = "\"" + Path.Combine(root, "edge.mjs") + "\" --desktop",
                         WorkingDirectory = root, CreateNoWindow = true, UseShellExecute = false,
-                        RedirectStandardOutput = true, RedirectStandardInput = true, StandardOutputEncoding = Encoding.UTF8
+                        RedirectStandardOutput = true, RedirectStandardInput = true, StandardOutputEncoding = Encoding.UTF8,
+                        RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
                     } };
+                    // 后台程序的出错信息写入 state\worker.log；异常退出时把最后一条错误显示在窗口里。
+                    string lastError = null;
+                    WorkerLog("—— 启动浏览器启动工具（归仓 " + Updater.Current + "）");
                     worker.OutputDataReceived += delegate(object sender, DataReceivedEventArgs args)
                     {
                         if (args.Data != null) OnUi(() => BrowserMessage(args.Data));
                     };
+                    worker.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args)
+                    {
+                        if (String.IsNullOrWhiteSpace(args.Data) || args.Data.Contains("ExperimentalWarning") || args.Data.Contains("--trace-warnings")) return;
+                        WorkerLog(args.Data);
+                        var line = args.Data.Trim();
+                        if (line.StartsWith("at ", StringComparison.Ordinal) || line == "^") return;
+                        lastError = line;
+                    };
                     worker.Exited += delegate(object sender, EventArgs args)
                     {
                         var process = (Process)sender;
-                        if (process.ExitCode != 0)
-                            OnUi(() => { if (browserWorker == process && browserStatus.ForeColor != ErrorColor) SetBrowserStatus("浏览器启动工具已退出，可重试。", ErrorColor); });
+                        int code = process.ExitCode;
+                        if (code == 0) return;
+                        WorkerLog("浏览器启动工具退出，代码 " + code + "（0x" + code.ToString("X8") + "）");
+                        string detail = lastError ?? "退出代码 0x" + code.ToString("X8");
+                        OnUi(() => { if (browserWorker == process && browserStatus.ForeColor != ErrorColor)
+                            SetBrowserStatus("浏览器启动工具已退出，可重试。原因：" + detail + "（详情见 state\\worker.log）", ErrorColor); });
                     };
                     worker.Start();
                     browserWorker = worker;
                     worker.BeginOutputReadLine();
+                    worker.BeginErrorReadLine();
                 }
                 var command = new JavaScriptSerializer().Serialize(new {
                     browser, platform, binary, version = browser == "edge" ? FileVersionInfo.GetVersionInfo(binary).ProductVersion : ""
@@ -331,6 +734,91 @@ namespace EdgeObsidian
             }
         }
 
+        // 在后台运行 install-chrome.ps1 下载 Chrome for Testing（约 150 MB），脚本输出的每一行作为进度显示。
+        private Process chromeInstaller;
+
+        private void InstallChrome(RadioButton radio, LinkLabel link)
+        {
+            if (chromeInstaller != null) return;
+            var script = Path.Combine(root, "install-chrome.ps1");
+            if (!File.Exists(script))
+            {
+                SetBrowserStatus("缺少 install-chrome.ps1，请重新安装归仓。", ErrorColor);
+                return;
+            }
+            link.Enabled = false;
+            link.Text = "Chrome for Testing（正在下载…）";
+            SetBrowserStatus("正在准备下载 Chrome for Testing…", Muted);
+            var errors = new StringBuilder();
+            var process = new Process { EnableRaisingEvents = true, StartInfo = new ProcessStartInfo {
+                FileName = "powershell.exe",
+                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\"",
+                WorkingDirectory = root, CreateNoWindow = true, UseShellExecute = false,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+            } };
+            process.OutputDataReceived += (sender, args) =>
+            {
+                if (!String.IsNullOrWhiteSpace(args.Data)) OnUi(() => SetBrowserStatus(args.Data.Trim(), Muted));
+            };
+            process.ErrorDataReceived += (sender, args) =>
+            {
+                if (!String.IsNullOrWhiteSpace(args.Data)) lock (errors) errors.AppendLine(args.Data.Trim());
+            };
+            process.Exited += delegate
+            {
+                int code = process.ExitCode;
+                OnUi(() =>
+                {
+                    chromeInstaller = null;
+                    process.Dispose();
+                    if (code == 0 && FindBrowser("chrome") != null)
+                    {
+                        RemoveControl(link);
+                        radio.Text = "Chrome for Testing";
+                        radio.Enabled = true;
+                        radio.Cursor = Cursors.Hand;
+                        radio.Margin = new Padding(0, 7, 22, 0);
+                        radio.Checked = true;
+                        SetBrowserStatus("Chrome for Testing 已安装，点平台按钮即可使用。", Success);
+                        return;
+                    }
+                    link.Enabled = true;
+                    link.Text = "Chrome for Testing（点击下载）";
+                    string detail;
+                    lock (errors) detail = errors.ToString().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+                    SetBrowserStatus("Chrome for Testing 下载未完成，可再点一次重试。" + detail, ErrorColor);
+                });
+            };
+            try
+            {
+                process.Start();
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                chromeInstaller = process;
+            }
+            catch (Exception error)
+            {
+                process.Dispose();
+                link.Enabled = true;
+                link.Text = "Chrome for Testing（点击下载）";
+                SetBrowserStatus("无法运行下载脚本：" + error.Message, ErrorColor);
+            }
+        }
+
+        private static void RemoveControl(Control control)
+        {
+            if (control.Parent != null) control.Parent.Controls.Remove(control);
+            control.Dispose();
+        }
+
+        // 安装包自带 node\node.exe；开发目录里没有时用系统 PATH 上的 Node。
+        private string NodeBinary()
+        {
+            var bundled = Path.Combine(root, "node", "node.exe");
+            return File.Exists(bundled) ? bundled : "node.exe";
+        }
+
         private string FindBrowser(string browser)
         {
             if (browser == "chrome")
@@ -338,9 +826,10 @@ namespace EdgeObsidian
                 string platform = Environment.Is64BitOperatingSystem ? "win64" : "win32";
                 string directory = Path.Combine(root, "chrome-for-testing");
                 string binary = Path.Combine(directory, "chrome-" + platform, "chrome.exe");
-                return File.Exists(binary) && File.Exists(Path.Combine(directory, "chromedriver-" + platform, "chromedriver.exe")) ? binary : null;
+                return File.Exists(binary) ? binary : null;
             }
-            string relative = browser == "edge" ? @"Microsoft\Edge\Application\msedge.exe" : @"Mozilla Firefox\firefox.exe";
+            string relative = browser == "edge" ? @"Microsoft\Edge\Application\msedge.exe"
+                : browser == "qq" ? @"Tencent\QQBrowser\QQBrowser.exe" : @"Mozilla Firefox\firefox.exe";
             if (browser == "firefox")
             {
                 foreach (var hive in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })

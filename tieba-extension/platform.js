@@ -83,7 +83,7 @@ export const platform = {
   label: '我的收藏',
   world: 'MAIN',
   emptyMessage: '贴吧收藏里暂时没有可归档的帖子。',
-  text: { intro: '读取你的贴吧收藏，把帖子主楼的正文和图片写入 Obsidian。回复和视频文件不保存。' },
+  text: { intro: '读取你的贴吧收藏，把帖子主楼的正文和图片写入笔记库。回复和视频文件不保存。' },
   collect,
   expand: articleReader({ site: '百度贴吧', pause: 1500, stopOnVerify: true, reader: readPost, world: 'MAIN',
     normalize: ({ title, author }, note) => ({ title: note.title === '百度贴吧帖子' ? title : note.title, author: note.author || author }) }),

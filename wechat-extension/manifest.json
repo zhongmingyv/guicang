@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "收藏大师 · 微信文件传输助手",
+  "name": "归仓 · 微信文件传输助手",
   "version": "1.0.0",
-  "description": "把网页版微信文件传输助手收到的内容归档到 Obsidian，默认只保存链接，可勾选文件、视频和文字。",
+  "description": "把网页版微信文件传输助手收到的内容归档到笔记库，默认只保存链接，可勾选文件、视频和文字。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlFK/REyX6CwE10VNDtZfvAYhoZZZKstJTTT3oKktwhiIYzelpYmJzrewvDJOM+Hf8kyEzj220rwMI9ZkyslnDPFGiGJ/zQc9BzwRKkv5vZJdSY+T9O4ohAR0JbHlm5ZBvnmZu0gZMmfYf1yrDQyWbjBYZuh0hvr8eo9ECClxpU5bwMdLj5/FqA27naQohj4cPmmxfE98oiEBPEL0yrgn1h29IS4ampODePvzIeUWc9H3TEQFU5wV4SwCcSjZb7DgdSiXVC9LZQHTkNg79F+JM05KiTLXdyT8KHylBNnIR3VbQU37fOpUXAqqp0IZDBw83Ip9s+BV3+U0qHLyP+5ISwIDAQAB",
   "permissions": [
     "scripting",
@@ -13,8 +13,12 @@
     "http://*/*"
   ],
   "action": {
-    "default_title": "同步微信文件传输助手到 Obsidian",
-    "default_popup": "launch.html"
+    "default_title": "同步微信文件传输助手到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
   },
   "content_scripts": [
     {
@@ -29,5 +33,11 @@
       "run_at": "document_start",
       "world": "MAIN"
     }
-  ]
+  ],
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
 }

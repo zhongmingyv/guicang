@@ -1,10 +1,30 @@
 {
   "manifest_version": 3,
-  "name": "收藏大师 · 小红书",
+  "name": "归仓 · 小红书",
   "version": "1.3.0",
-  "description": "把你选中的小红书笔记和可保存的附件归档到本地 Obsidian。",
+  "description": "把你选中的小红书笔记和可保存的附件归档到本地笔记库。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxGtW/PL+OqNu9necpVQlb3TAepfjIrBoN1BwclGxfzLseny/86fVnq4Jeyj818eaOF7H8ACr+2FDPd6PamGUy7vk15z2ukgWWVxWTKFAf9YWrO+9aJrwfKuaZ1YOqVzN4CsvSVOl9892rN4rrlfq8LlNaVqH+Xzd8vtW2ZHrDAN5Y7bPrYQpKzb9Fp0m3Hsf87GqFhD/GdlzoJWqV0t/Yft3UK3JjvejIo8aptRIgjHjru0mDRc4YBzogX1+j4cLjnnycTOiIqYrUMlWbGzKfxo+V5q8m2DRt+KZFag6sz7Hjs3LMEWCeWJ0qoRBUpxfD+k5OymsMgqzeIGoINWePQIDAQAB",
-  "permissions": ["scripting", "storage"],
-  "host_permissions": ["https://www.xiaohongshu.com/*", "https://*.xhscdn.com/*", "http://127.0.0.1/*"],
-  "action": {"default_title": "同步小红书收藏到 Obsidian", "default_popup": "launch.html"}
+  "permissions": [
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.xiaohongshu.com/*",
+    "https://*.xhscdn.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "同步小红书收藏到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
 }

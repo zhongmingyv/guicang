@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "收藏大师 · 知乎",
+  "name": "归仓 · 知乎",
   "version": "1.0.0",
-  "description": "将知乎收藏夹里的回答、文章和想法保存到 Obsidian。",
+  "description": "将知乎收藏夹里的回答、文章和想法保存到笔记库。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqlrJ10BDIiVVsYF+KyiD7H2Ts3pNRZftSTOsle/GzyMY31/e6bm1umuszBhWopGCHF0/YmEamS3efr50EbZS6BBnExDPhxakjJgw2N2e5O7wGaA3Ba3yH5DUlixh/3LLZ49LMuIBNeiAc9Ah8dX9yLYGaWfCnfcXwLcYmp0Gvd0lhWTvfG1ca7IZcZ7L6Gt9ID+CCef22l5c1d6qedJsmzOiW0Gz3t6ZFlbq4kQ9IuX8xFTnbOrICKTjPgm9wc4QHGXy420A0Ic5GUJTf1Ya3viP6jqtPIBZtcre6MvLA6pVLiGPiuQ84rpWdm06ccWmlUfPL+JYgjXzkfrnATW24QIDAQAB",
   "permissions": [
     "scripting",
@@ -14,7 +14,17 @@
     "http://127.0.0.1/*"
   ],
   "action": {
-    "default_title": "同步知乎收藏到 Obsidian",
-    "default_popup": "launch.html"
+    "default_title": "同步知乎收藏到笔记库",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
   }
 }
