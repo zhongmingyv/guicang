@@ -26,7 +26,7 @@ namespace EdgeObsidian
     internal static class Updater
     {
         // 发布新版本时只改这里（release.ps1 从这一行读取版本号）。
-        internal const string Current = "1.0.2";
+        internal const string Current = "1.0.3";
         internal const string Manifest = "https://echoshorts.win/guicang/update.json";
         private const string AllowedPrefix = "https://echoshorts.win/guicang/";
 
