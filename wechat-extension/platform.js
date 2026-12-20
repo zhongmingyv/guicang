@@ -34,10 +34,13 @@ async function pageTransfer(tabId, url, limit) {
 }
 
 // 页面内请求被跨域策略拦下时，由扩展直接下载（扩展对这些域名有主机权限）。
-async function directTransfer(url, limit) {
+async function directTransfer(url, limit, publicVideo = false) {
   try {
-    const response = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(300000) });
-    if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit) {
+    const response = await fetch(url, { credentials: publicVideo ? 'omit' : 'include', redirect: publicVideo ? 'error' : 'follow',
+      signal: AbortSignal.timeout(300000) });
+    const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') || '');
+    if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit ||
+        (publicVideo && response.status === 206 && (!range || +range[1] + 1 !== +range[2]))) {
       await response.body?.cancel().catch(() => {});
       return null;
     }
@@ -52,13 +55,21 @@ async function directTransfer(url, limit) {
       chunks.push(value);
     }
     const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (publicVideo && range && size !== +range[2]) return null;
     return size ? { blob: new Blob(chunks), type } : null;
   } catch { return null; }
 }
 
-async function fetchFile({ url, kind, name, size }) {
+async function fetchFile({ url, kind, name, size, channels }) {
   const limit = (kind === 'video' ? 160 : 300) * 1024 * 1024;
   if (size > limit) throw new Error('超过 ' + limit / 1048576 + ' MB，未保存。');
+  if (channels) {
+    const media = channelMedia(url) && await directTransfer(url, limit, true);
+    if (!media || !['video/mp4', 'application/octet-stream'].includes(media.type) ||
+        await media.blob.slice(4, 8).text() !== 'ftyp')
+      throw new Error('未能下载有效的 MP4 文件，视频可能已过期或超过 160 MB。');
+    return new Blob([media.blob], { type: 'video/mp4' });
+  }
   const tabs = await chrome.tabs.query({ url: pageOrigins.map(origin => origin + '/*') });
   const origin = new URL(url).origin;
   const tab = tabs.find(candidate => new URL(candidate.url).origin === origin) || tabs[0];
@@ -103,8 +114,57 @@ async function collect({ status, paused, page }) {
   return { entries: new Map(snapshot.links.map(entry => [entry.id, entry])), complete: true };
 }
 
+// 分享页的 img.video-player 是封面，即使地址包含 video 或 stodownload 也不能当成视频。
+export function channelPage() {
+  if (location.origin !== 'https://channels.weixin.qq.com' && location.origin !== 'https://weixin.qq.com') return null;
+  const video = document.querySelector('.video-container video, video.video-player, video');
+  return {
+    src: video?.currentSrc || video?.src || video?.querySelector('source[src]')?.src ||
+      document.querySelector('meta[property="og:video:secure_url"], meta[property="og:video:url"], meta[property="og:video"]')?.content,
+    qr: Boolean(document.querySelector('.qr-modal-overlay .qr-code-image')),
+    author: document.querySelector('.author-name')?.innerText?.trim(),
+    description: document.querySelector('.feed-desc-wrap')?.innerText?.trim()
+  };
+}
+
+function channelMedia(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+      /(^|\.)video\.qq\.com$/.test(url.hostname);
+  } catch { return false; }
+}
+
+async function expandChannel(note) {
+  const tab = await chrome.tabs.create({ url: note.source, active: false });
+  try {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const current = await chrome.tabs.get(tab.id);
+      if (/^https:\/\/(?:channels\.)?weixin\.qq\.com\//.test(current.url)) {
+        const [answer] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: channelPage })
+          .catch(() => []);
+        const page = answer?.result;
+        if (channelMedia(page?.src)) {
+          note.tags.push('视频号');
+          return { ...note, author: page.author || '', text: page.description || '', video: true,
+            file: { url: page.src, kind: 'video', channels: true, name: '视频号.mp4' } };
+        }
+        if (page?.qr) throw Object.assign(new Error('这个分享页要求扫码去微信观看，网页没有提供可下载的视频。'), { retry: false });
+      }
+      await delay(500);
+    }
+    throw new Error('未能从视频号分享页读取可保存的 MP4。');
+  } finally {
+    await chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
 const readLink = articleReader({ site: '微信' });
-const expand = note => note.kind === 'link' ? readLink(note) : note;
+function expand(note) {
+  if (note.kind !== 'link') return note;
+  if (note.video && /^https:\/\/weixin\.qq\.com\/sph\//.test(note.source)) return expandChannel(note);
+  return readLink(note);
+}
 
 export const platform = {
   name: '微信文件传输助手',

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { extensionId, startArchive } from './archive.mjs';
+import { watchLogins } from './login.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const state = path.join(root, 'state');
@@ -34,7 +35,7 @@ const pending = new Map();
 const preferredBrowsers = new Map();
 const firefoxOrigins = new Map();
 const commands = readline.createInterface({ input: process.stdin });
-let archive, plugins, locked = false, inputClosed = false, finishing = false;
+let archive, plugins, stopLogins, locked = false, inputClosed = false, finishing = false;
 
 process.stdout.on('error', error => {
   if (error.code !== 'EPIPE') process.exitCode = 1;
@@ -167,6 +168,7 @@ function connectPipe(child) {
   let buffer = '', sequence = 0, closed = false;
   const responses = new Map();
   const sessions = new Map();
+  const listeners = new Set();
   function finish() {
     if (closed) return;
     closed = true;
@@ -183,6 +185,7 @@ function connectPipe(child) {
       if (message?.id) responses.get(message.id)?.(message);
       if (message?.method === 'Target.detachedFromTarget')
         for (const [target, session] of sessions) if (session === message.params?.sessionId) sessions.delete(target);
+      if (message?.method) for (const listener of listeners) listener(message);
     }
   });
   input.on('close', finish);
@@ -254,7 +257,12 @@ function connectPipe(child) {
         throw new Error('不支持的浏览器命令：' + method);
     }
   }
-  return { send, command, evaluate, closed: () => closed };
+  // 订阅浏览器事件（如 iframe 自动附加），返回取消订阅的函数。
+  function listen(listener) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
+  return { send, command, evaluate, listen, closed: () => closed };
 }
 
 async function startChromium(browser, binary) {
@@ -283,7 +291,7 @@ async function startChromium(browser, binary) {
     for (const plugin of plugins) {
       if (await install(pipe.command, plugin.directory) !== plugin.id) throw new Error(plugin.name + '扩展的标识不匹配。');
     }
-    return { command: pipe.command, plugins, close };
+    return { command: pipe.command, send: pipe.send, listen: pipe.listen, plugins, close };
   } catch (error) {
     await close();
     throw error;
@@ -391,6 +399,7 @@ async function showPlatform(browser, session, key, background = false) {
   const { contexts } = await command('browsingContext.getTree', { maxDepth: 0 });
   let first = !session.opened ? contexts[0]?.context : undefined;
   function navigate(context, url) {
+    if (plugins.some(plugin => plugin.queue === url)) url += '?browser=' + browser;
     return command('browsingContext.navigate', { context, url, wait: 'none' });
   }
   if (!key) {
@@ -410,7 +419,7 @@ async function showPlatform(browser, session, key, background = false) {
   if (background) {
     if (queue) {
       await command('script.evaluate', { target: { context: queue.context },
-        expression: "window.dispatchEvent(new Event('archive-clip-due'))", awaitPromise: false }).catch(() => {});
+        expression: `window.dispatchEvent(new CustomEvent('archive-clip-due', { detail: ${JSON.stringify(browser)} }))`, awaitPromise: false }).catch(() => {});
     } else {
       const context = first ?? (await command('browsingContext.create', { type: 'tab', background: true })).context;
       await navigate(context, plugin.queue);
@@ -441,6 +450,7 @@ async function showPlatform(browser, session, key, background = false) {
 async function finishIfIdle() {
   if (!inputClosed || pending.size || sessions.size || finishing) return;
   finishing = true;
+  stopLogins?.();
   if (archive) await (await archive.catch(() => null))?.close();
   if (locked && readLock()?.pid === process.pid) fs.rmSync(lockPath, { force: true });
   process.stdin.destroy();
@@ -483,6 +493,17 @@ async function launch({ browser, binary, version, platform, background }) {
     try { await archive; }
     catch (error) { await session.close(); throw error; }
     sessions.set(browser, session);
+    session.browser = browser;
+    // 各浏览器的登录状态独立。选中的浏览器还在启动时，不能让另一个已打开的浏览器先接手。
+    stopLogins ??= watchLogins({ directory: path.join(state, 'clawbot', 'logins'), session: selected => {
+      if (selected) {
+        const target = sessions.get(selected);
+        return target?.closing ? undefined : target;
+      }
+      const open = [...sessions.entries()].filter(([, item]) => !item.closing);
+      if (!open.length) return undefined;
+      return open.find(([name]) => name !== 'firefox')?.[1] ?? {};
+    } });
     if (browser === 'firefox') for (const plugin of session.plugins) firefoxOrigins.set(plugin.origin, plugin.id);
     watchSession(browser, session).catch(error => report('error', names[browser] + '：' + error.message, browser));
   }

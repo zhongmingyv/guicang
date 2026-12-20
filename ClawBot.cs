@@ -16,6 +16,8 @@ namespace EdgeObsidian
         private Button clawbotButton;
         private Label botStatus;
         private BindDialog bindDialog;
+        private ChatLogDialog chatLogDialog;
+        private Button chatLogButton;
         private bool clawbotBound;
 
         private string ClawbotAccount { get { return Path.Combine(root, "state", "clawbot", "account.json"); } }
@@ -36,6 +38,10 @@ namespace EdgeObsidian
             clawbotButton.Margin = new Padding(0, 5, 0, 5);
             clawbotButton.Click += delegate { ClawbotClicked(); };
             card.Controls.Add(clawbotButton, 0, 1);
+            chatLogButton = Button("对话记录", false);
+            chatLogButton.Margin = new Padding(8, 5, 0, 5);
+            chatLogButton.Click += delegate { ShowChatLog(); };
+            card.Controls.Add(chatLogButton, 1, 1);
             botStatus = Label("", 9F, FontStyle.Regular, Muted);
             card.Controls.Add(botStatus, 0, 2);
             card.SetColumnSpan(botStatus, columns);
@@ -64,6 +70,7 @@ namespace EdgeObsidian
                 return;
             }
             var menu = new ContextMenuStrip();
+            menu.Items.Add("对话记录", null, delegate { ShowChatLog(); });
             menu.Items.Add("打开保存目录", null, delegate
             {
                 if (!Directory.Exists(settings.Vault)) { SetBotStatus("请先选择笔记库目录。", ErrorColor); return; }
@@ -88,6 +95,21 @@ namespace EdgeObsidian
                 }
             });
             menu.Show(clawbotButton, new Point(0, clawbotButton.Height));
+        }
+
+        // 电脑上查看和 ClawBot 的对话：收到的消息、回复、抓全文和登录进度（state\clawbot\chat.log）。
+        private void ShowChatLog()
+        {
+            if (chatLogDialog == null || chatLogDialog.IsDisposed)
+            {
+                chatLogDialog = new ChatLogDialog(Path.Combine(root, "state", "clawbot", "chat.log"));
+                chatLogDialog.Show(this);
+            }
+            else
+            {
+                if (chatLogDialog.WindowState == FormWindowState.Minimized) chatLogDialog.WindowState = FormWindowState.Normal;
+                chatLogDialog.Activate();
+            }
         }
 
         private void BeginBind()
@@ -221,7 +243,18 @@ namespace EdgeObsidian
                         SetBotStatus("ClawBot 收到的链接需要浏览器抓全文，但没有找到所选的浏览器，请在「打开平台」里选择一个已安装的浏览器。", ErrorColor);
                         break;
                     }
-                    SetBotStatus("正在用浏览器抓取「" + text("title") + "」的全文…", Muted);
+                    SetBotStatus(text("mode") == "channels" ? "正在检查视频号分享页能否保存视频…" :
+                        "正在用浏览器抓取「" + text("title") + "」的全文…", Muted);
+                    OpenPlatform(settings.Browser, text("plugin"), true);
+                    break;
+                case "login":
+                    // 在微信里登录平台：确保所选浏览器已在后台运行，浏览器工作进程会领取 state\clawbot\logins 里的登录请求。
+                    if (FindBrowser(settings.Browser) == null)
+                    {
+                        SetBotStatus("ClawBot 要帮你登录" + text("name") + "，但没有找到所选的浏览器，请在「打开平台」里选择一个已安装的浏览器。", ErrorColor);
+                        break;
+                    }
+                    SetBotStatus("正在浏览器里打开" + text("name") + "的登录页，二维码会发到微信…", Muted);
                     OpenPlatform(settings.Browser, text("plugin"), true);
                     break;
             }
@@ -243,6 +276,76 @@ namespace EdgeObsidian
     }
 
     // 扫码绑定窗口：显示二维码；手机上出现数字时在这里输入。
+    // 对话记录窗口：每 2 秒读一次 chat.log 的末尾，有新内容就滚到最下面。
+    internal sealed class ChatLogDialog : Form
+    {
+        private readonly string file;
+        private readonly TextBox box;
+        private readonly Timer timer;
+        private long lastLength = -1;
+        private DateTime lastWrite;
+
+        internal ChatLogDialog(string file)
+        {
+            this.file = file;
+            Text = "ClawBot 对话记录";
+            StartPosition = FormStartPosition.CenterParent;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Font = new Font("Microsoft YaHei UI", 9F);
+            BackColor = Color.White;
+            ClientSize = new Size(720, 520);
+            MinimumSize = new Size(420, 300);
+            box = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, WordWrap = true,
+                Dock = DockStyle.Fill, BackColor = Color.White, BorderStyle = BorderStyle.None, Font = new Font("Microsoft YaHei UI", 9.5F) };
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8, 6, 8, 6) };
+            var close = new Button { Text = "关闭", Size = new Size(84, 28) };
+            close.Click += delegate { Close(); };
+            var folder = new Button { Text = "打开记录文件", Size = new Size(110, 28) };
+            folder.Click += delegate
+            {
+                try { if (File.Exists(file)) Process.Start("notepad.exe", "\"" + file + "\""); } catch (Exception) { /* 打不开就算了 */ }
+            };
+            bar.Controls.Add(close);
+            bar.Controls.Add(folder);
+            var margin = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 10, 6, 0), BackColor = Color.White };
+            margin.Controls.Add(box);
+            Controls.Add(margin);
+            Controls.Add(bar);
+            timer = new Timer { Interval = 2000 };
+            timer.Tick += delegate { Reload(); };
+            Shown += delegate { Reload(); timer.Start(); };
+            FormClosed += delegate { timer.Dispose(); };
+        }
+
+        private void Reload()
+        {
+            try
+            {
+                if (!File.Exists(file))
+                {
+                    if (lastLength != 0) box.Text = "还没有记录。转发给 ClawBot 的消息、回复和登录进度会显示在这里。";
+                    lastLength = 0;
+                    return;
+                }
+                var info = new FileInfo(file);
+                if (info.Length == lastLength && info.LastWriteTimeUtc == lastWrite) return;
+                lastLength = info.Length;
+                lastWrite = info.LastWriteTimeUtc;
+                string text;
+                using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    // 只显示最后约 200 KB。
+                    if (stream.Length > 200 * 1024) stream.Seek(-200 * 1024, SeekOrigin.End);
+                    using (var reader = new StreamReader(stream, Encoding.UTF8)) text = reader.ReadToEnd();
+                }
+                box.Text = text.Replace("\r\n", "\n").Replace("\n", "\r\n");
+                box.SelectionStart = box.TextLength;
+                box.ScrollToCaret();
+            }
+            catch (IOException) { /* 正在写入，下次再读 */ }
+        }
+    }
+
     internal sealed class BindDialog : Form
     {
         private readonly PictureBox picture;

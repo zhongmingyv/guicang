@@ -7,6 +7,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { LOGINS } from './login.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const stateDir = path.join(root, 'state', 'clawbot');
@@ -33,6 +34,16 @@ function emit(event, data = {}) {
 }
 
 function status(text, level = 'muted') { emit('status', { text, level }); }
+
+// 对话记录：收到的消息、回复、登录进度和出错原因都写进 state\clawbot\chat.log，归仓的「对话记录」窗口显示它。
+const chatLog = path.join(stateDir, 'chat.log');
+export function log(kind, text) {
+  const time = new Date().toLocaleString('zh-CN', { hour12: false });
+  try {
+    if (fs.existsSync(chatLog) && fs.statSync(chatLog).size > 2 * 1024 * 1024) fs.renameSync(chatLog, chatLog + '.old');
+    fs.appendFileSync(chatLog, time + '  [' + kind + '] ' + String(text).replace(/\r?\n/g, '\n    ') + '\n');
+  } catch { /* 记录失败不影响收发 */ }
+}
 
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
@@ -200,13 +211,32 @@ async function startReceiving() {
       if (message.message_type === 2) continue; // 机器人自己发出的消息
       const id = messageId(message);
       if (readSeen().includes(id)) continue;
+      log('收到', describe(message));
+      // 登录对话（选择登录方式、取消、「登录小红书」）不保存成笔记。
+      const loginAnswer = loginCommand(message);
+      if (loginAnswer !== null) {
+        markSeen(id);
+        await reply(current, message, loginAnswer);
+        continue;
+      }
       let answer;
       try {
         const saved = await saveMessage(message, readVault());
         answer = saved.reply;
-        if (saved.title) emit('saved', { title: saved.title, file: saved.file });
-        if (saved.clip) queueClip(saved.clip, message);
+        const notified = new Set();
+        for (const item of saved.entries ?? [saved]) {
+          if (item.title) emit('saved', { title: item.title, file: item.file });
+          if (!item.clip) continue;
+          try {
+            queueClip(item.clip, message, !notified.has(item.clip.plugin));
+            notified.add(item.clip.plugin);
+          } catch (error) {
+            log('出错', '未能排队：' + item.title + ' ' + error.message);
+            answer += '\n⚠️ 未能开始抓取：' + item.title;
+          }
+        }
       } catch (error) {
+        log('出错', '保存消息失败：' + (error.stack ?? error.message));
         answer = '⚠️ 没有保存：' + error.message;
         status('ClawBot 收到的内容没有保存：' + error.message, 'error');
       }
@@ -216,20 +246,79 @@ async function startReceiving() {
   }
 }
 
+// 对话记录里显示的消息摘要。
+function describe(message) {
+  const names = { 1: '文字', 2: '图片', 3: '语音', 4: '文件', 5: '视频' };
+  return (message.item_list ?? []).map(item => item.type === 1 ? (item.text_item?.text ?? '')
+    : '［' + (names[item.type] ?? '类型 ' + item.type) + (item.file_item?.file_name ? ' ' + item.file_item.file_name : '') + '］').join(' ').slice(0, 500) || '［空消息］';
+}
+
+// 发消息：接口出错时 HTTP 仍是 200，要看返回的 ret / errcode。
+async function sendMessage(current, msg) {
+  const result = await postJson(current.baseUrl, 'ilink/bot/sendmessage', { msg }, { token: current.token });
+  const code = result?.ret || result?.errcode;
+  if (code) throw new Error('微信拒绝发送（' + code + (result.errmsg ? ' ' + result.errmsg : '') + '）');
+  return result;
+}
+
 async function reply(current, message, text) {
   if (!text) return;
   try {
-    await postJson(current.baseUrl, 'ilink/bot/sendmessage', { msg: {
+    await sendMessage(current, {
       from_user_id: '', to_user_id: message.from_user_id, client_id: 'guicang-' + crypto.randomUUID(),
       message_type: 2, message_state: 2, context_token: message.context_token,
       item_list: [{ type: 1, text_item: { text } }]
-    } }, { token: current.token });
-  } catch { /* 回复失败不影响已经保存的内容 */ }
+    });
+    log('回复', text);
+  } catch (error) {
+    // 回复失败不影响已经保存的内容，但要记下来。
+    log('回复失败', error.message + '：' + text);
+  }
+}
+
+// 发图片：按协议用 AES-128-ECB 加密后上传到微信 CDN，再发送图片消息（参考 openclaw-weixin 的 cdn/upload）。
+async function sendImage(current, target, file) {
+  const plain = fs.readFileSync(file);
+  const key = crypto.randomBytes(16);
+  const filekey = crypto.randomBytes(16).toString('hex');
+  const cipher = crypto.createCipheriv('aes-128-ecb', key, null);
+  const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const upload = await postJson(current.baseUrl, 'ilink/bot/getuploadurl', {
+    filekey, media_type: 1, to_user_id: target.from_user_id, rawsize: plain.length,
+    rawfilemd5: crypto.createHash('md5').update(plain).digest('hex'), filesize: encrypted.length,
+    no_need_thumb: true, aeskey: key.toString('hex')
+  }, { token: current.token });
+  const url = upload.upload_full_url?.trim() || (upload.upload_param
+    ? CDN_BASE + '/upload?encrypted_query_param=' + encodeURIComponent(upload.upload_param) + '&filekey=' + encodeURIComponent(filekey) : '');
+  if (!url) throw new Error('微信没有返回上传地址' + (upload.errmsg ? '（' + upload.errmsg + '）' : ''));
+  let param = '';
+  for (let attempt = 1; attempt <= 3 && !param; attempt++) {
+    try {
+      const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' },
+        body: encrypted, signal: AbortSignal.timeout(30000) });
+      if (response.status >= 400 && response.status < 500) throw new Error('上传被拒绝（' + response.status + '）');
+      param = response.status === 200 ? response.headers.get('x-encrypted-param') ?? '' : '';
+    } catch (error) {
+      if (attempt === 3 || /被拒绝/.test(error.message)) throw error;
+    }
+    if (!param) await sleep(1000 * attempt);
+  }
+  if (!param) throw new Error('图片上传失败');
+  await sendMessage(current, {
+    from_user_id: '', to_user_id: target.from_user_id, client_id: 'guicang-' + crypto.randomUUID(),
+    message_type: 2, message_state: 2, context_token: target.context_token,
+    item_list: [{ type: 2, image_item: { media: { encrypt_query_param: param,
+      aes_key: Buffer.from(key.toString('hex')).toString('base64'), encrypt_type: 1 }, mid_size: encrypted.length } }]
+  });
+  log('回复', '［图片］' + path.basename(file));
+}
+
+function settings() {
+  try { return JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, '')) ?? {}; } catch { return {}; }
 }
 
 function readVault() {
-  let vault;
-  try { vault = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, '')).Vault; } catch { /* 下面统一提示 */ }
+  const { Vault: vault } = settings();
   if (typeof vault !== 'string' || !path.isAbsolute(vault) || !fs.existsSync(vault) || !fs.statSync(vault).isDirectory())
     throw new Error('归仓还没有选择笔记库，请先在电脑上的归仓里选择。');
   return vault;
@@ -375,7 +464,8 @@ export function parseShared(text) {
     lines.splice(0, 2);
   }
   const body = lines.join('\n').trim();
-  const url = /https?:\/\/[^\s<>"'，。；）】]+/.exec(body)?.[0] ?? '';
+  const channel = /^\[视频号\]/.test(body) && /https?:\/\/weixin\.qq\.com\/sph\/[\w-]+(?:\?[^\s<>"'，。；）】]*)?\s*$/i.exec(body);
+  const url = channel ? channel[0].trim() : /https?:\/\/[^\s<>"'，。；）】]+/.exec(body)?.[0] ?? '';
   const card = /^\[(链接|视频号|小程序|公众号|音乐|视频)\]\s*([\s\S]*?)\s*(?:https?:\/\/\S+)?\s*$/.exec(body);
   let title = '';
   if (card) title = card[2].replace(/\s+/g, ' ').trim();
@@ -386,12 +476,39 @@ export function parseShared(text) {
   return { author, sentAt, body, url, title, kind: card?.[1] ?? '' };
 }
 
-// 把合并转发的「聊天记录.txt」转成 Markdown：每条写明发送人和时间，嵌套的记录用引用块分层，图片嵌入，链接可点击。
-export function chatRecordMarkdown(text, files) {
+// 微信在每条消息前写两行「·发送人」「发送时间」，嵌套记录会再缩进四格。
+// 只把带时间的发送人行当作分隔符，正文中的项目符号和换行属于原消息。
+export function splitChatRecord(text) {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const records = [];
+  let current;
+  function finish() {
+    if (!current) return;
+    const body = current.lines.join('\n').trim();
+    if (body && body !== '[聊天记录]') records.push({ author: current.author, sentAt: current.sentAt, body });
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line === '·[聊天记录]') continue;
+    const sentAt = lines[i + 1]?.trim();
+    if (line.startsWith('·') && /^\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}(?::\d{2})?$/.test(sentAt)) {
+      finish();
+      current = { author: line.slice(1).trim(), sentAt, indent: lines[i].length - lines[i].trimStart().length, lines: [] };
+      i++;
+    } else if (current) {
+      current.lines.push(lines[i].slice(Math.min(current.indent, lines[i].length - lines[i].trimStart().length)));
+    }
+  }
+  finish();
+  return records;
+}
+
+// 渲染一条消息的正文。旧版或无法识别分隔符的聊天记录仍可整体保存。
+export function chatRecordMarkdown(text, files, single = false) {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   const indentOf = line => Math.floor((line.length - line.trimStart().length) / 4);
   const senders = lines.filter(line => line.trim().startsWith('·') && line.trim() !== '·[聊天记录]');
-  const base = senders.length ? Math.min(...senders.map(indentOf)) : 0;
+  const base = !single && senders.length ? Math.min(...senders.map(indentOf)) : 0;
   const out = [];
   const links = [];
   let count = 0, pendingSender = null;
@@ -405,7 +522,7 @@ export function chatRecordMarkdown(text, files) {
     if (!trimmed) continue;
     const level = indentOf(line) - base;
     if (trimmed === '·[聊天记录]') continue;
-    if (trimmed.startsWith('·')) { pendingSender = trimmed.slice(1).trim(); count++; continue; }
+    if (!single && trimmed.startsWith('·')) { pendingSender = trimmed.slice(1).trim(); count++; continue; }
     if (pendingSender !== null && /^\d{4}年\d{1,2}月\d{1,2}日 \d{1,2}:\d{2}$/.test(trimmed)) {
       push(level, '**' + escapeText(pendingSender) + '** · ' + trimmed);
       pendingSender = null;
@@ -414,8 +531,8 @@ export function chatRecordMarkdown(text, files) {
     if (pendingSender !== null) { push(level, '**' + escapeText(pendingSender) + '**'); pendingSender = null; }
     let match;
     if (trimmed === '[聊天记录]') push(level, '📂 聊天记录：');
-    else if ((match = /^\[(图片|视频|文件|表情)\]\s*(.+)$/.exec(trimmed))) {
-      const file = files.get(match[2].trim());
+    else if ((match = /^\[(图片|视频|文件|表情|语音)\]\s*(.+)$/.exec(trimmed))) {
+      const file = files.get(match[2].trim().split(/[\\/]/).pop());
       push(level, file ? embed(file) : '[' + match[1] + '] ' + escapeText(match[2]) + '（聊天记录里没有附带）');
     } else if ((match = /^\[(链接|视频号|小程序|公众号|音乐)\]\s*(.*?)\s*(https?:\/\/\S+)?$/.exec(trimmed))) {
       const label = { 链接: '🔗', 视频号: '🎬 视频号', 小程序: '🧩 小程序', 公众号: '📰 公众号', 音乐: '🎵' }[match[1]];
@@ -467,9 +584,9 @@ export async function saveMessage(message, vault) {
   const directory = folder(vault, FOLDER);
   const notes = folder(directory, '收藏');
   const attachments = folder(directory, '附件');
-  const attachmentDir = id;
+  const entries = [];
   const savedFiles = [];
-  const saveFile = (name, bytes) => {
+  const saveFile = (name, bytes, attachmentDir = id) => {
     const target = folder(attachments, attachmentDir);
     let file = safeName(name, '附件');
     for (let index = 2; fs.existsSync(path.join(target, file)); index++) file = file.replace(/(\.[^.]+)?$/, '-' + index + '$1');
@@ -477,6 +594,52 @@ export async function saveMessage(message, vault) {
     savedFiles.push(file);
     return attachmentDir + '/' + file;
   };
+
+  function writeNote(note, body, target) {
+    note.title = note.title.replace(/[\r\n]+/g, ' ').trim() || 'ClawBot ' + when;
+    const lines = [...frontmatter(note), '', '# ' + note.title.replace(/([\\<>\[\]!#])/g, '\\$1'), '', '收到时间：' + when];
+    if (note.source) lines.push('', '[打开原文](<' + note.source.replace(/[<>]/g, value => encodeURIComponent(value)) + '>)');
+    lines.push('', ...body);
+    const file = path.join(notes, safeName(note.title, 'ClawBot') + ' - ' + note.id + '.md');
+    fs.writeFileSync(file, lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n');
+    const clip = target ? { ...target, id: note.id, title: note.title, notePath: file, attachments, vault } : null;
+    return { title: note.title, file, clip };
+  }
+
+  let recordIndex = 0;
+  function saveRecord(record, zipFiles) {
+    const childId = id + '-' + String(++recordIndex).padStart(4, '0');
+    const shared = parseShared(record.body);
+    const files = new Map();
+    const tags = ['聊天记录'];
+    let attachmentTitle = '';
+    for (const match of record.body.matchAll(/^[ \t]*\[(图片|视频|文件|表情|语音)\][ \t]*(.+)$/gm)) {
+      const name = match[2].trim().split(/[\\/]/).pop();
+      tags.push(match[1]);
+      attachmentTitle ||= match[1] + ' ' + name.replace(/\.[^.]+$/, '');
+      if (files.has(name)) continue;
+      const media = zipFiles.get(name);
+      try {
+        const content = media?.load();
+        if (!content) throw new Error('未附带文件');
+        files.set(name, saveFile(name, content, childId));
+        media.used = true;
+      } catch (error) { problems.push(name + '：' + error.message); }
+    }
+    const rendered = chatRecordMarkdown(record.body, files, true);
+    // 同一条文字里还可能有别的网址，优先选择能读取原文的那个。每篇只允许一个任务写回。
+    const urls = [...new Set([shared.url, ...rendered.links.map(link => link.url)].filter(Boolean))];
+    const target = urls.map(clipTarget).find(Boolean) ?? articleCard(shared);
+    const source = target?.url || urls[0] || '';
+    const firstLine = record.body.split('\n')[0].replace(/^\[[^\]]+\]\s*/, '').trim();
+    const title = shared.title || rendered.links.find(link => link.title)?.title || attachmentTitle ||
+      (shared.body === shared.url && target ? target.name + '链接' : firstLine.slice(0, 80)) || record.author;
+    if (source) tags.push(shared.kind === '视频号' ? '视频号' : '链接');
+    const origin = '**' + escapeText(record.author) + '** · ' + record.sentAt;
+    const entry = writeNote({ id: childId, received, title, source, author: record.author, tags }, [origin, '', rendered.body], target);
+    if (entry.clip) entry.clip.record = { author: record.author, sentAt: record.sentAt };
+    entries.push(entry);
+  }
 
   const note = { id, received, title: '', source: '', author: '', tags: [] };
   const body = [];
@@ -537,17 +700,31 @@ export async function saveMessage(message, vault) {
         const name = file.file_name || '文件';
         if (/^聊天记录.*\.zip$/i.test(name) && bytes.readUInt32LE(0) === 0x04034b50) {
           const zip = readZip(bytes);
-          const textEntry = [...zip.keys()].find(entry => /\.txt$/i.test(entry));
+          const textEntry = [...zip.keys()].filter(entry => /\.txt$/i.test(entry))
+            .sort((a, b) => a.split('/').length - b.split('/').length || Number(/聊天记录/.test(b)) - Number(/聊天记录/.test(a)))[0];
           if (!textEntry) throw new Error('聊天记录里没有找到文字记录');
-          const media = new Map();
+          const text = read(zip, textEntry);
+          const records = splitChatRecord(text);
+          const zipFiles = new Map();
           for (const [entry, load] of zip) {
-            if (entry === textEntry) continue;
-            const content = load();
-            if (content) media.set(entry.split('/').pop(), saveFile(entry.split('/').pop(), content));
+            if (entry !== textEntry) zipFiles.set(entry.split('/').pop(), { load });
           }
-          const record = chatRecordMarkdown(read(zip, textEntry), media);
-          const firstLink = record.links.find(link => link.title);
-          note.title ||= '聊天记录（' + record.count + ' 条）' + (firstLink ? ' ' + firstLink.title.slice(0, 30) : '');
+          for (const record of records) {
+            try { saveRecord(record, zipFiles); }
+            catch (error) { problems.push('第 ' + recordIndex + ' 条保存失败：' + error.message); }
+          }
+          // 未被正文引用的附件也保留，无法识别格式时仍保存整份文字。
+          const media = new Map();
+          for (const [name, item] of zipFiles) {
+            if (item.used) continue;
+            try {
+              const content = item.load();
+              if (content) media.set(name, saveFile(name, content));
+            } catch (error) { problems.push(name + '：' + error.message); }
+          }
+          if (records.length && entries.length) continue;
+          const record = chatRecordMarkdown(text, media);
+          note.title ||= '聊天记录 ' + when;
           note.tags.push('聊天记录');
           body.push(record.body);
         } else {
@@ -562,18 +739,22 @@ export async function saveMessage(message, vault) {
     }
     body.push('');
   }
-  note.title = note.title.replace(/[\r\n]+/g, ' ').trim() || 'ClawBot ' + when;
-  const lines = [...frontmatter(note), '', '# ' + note.title.replace(/([\\<>\[\]!#])/g, '\\$1'), '', '收到时间：' + when];
-  if (note.source) lines.push('', '[打开原文](<' + note.source.replace(/[<>]/g, value => encodeURIComponent(value)) + '>)');
-  lines.push('', ...body);
-  const file = path.join(notes, safeName(note.title, 'ClawBot') + ' - ' + id + '.md');
-  fs.writeFileSync(file, lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n');
-  // 只有一条链接的消息：交给对应平台的插件去抓全文和视频，之后补进这篇笔记。
-  const clip = usable.length === 1 && usable[0].type === 1 && note.source ? clipTarget(note.source) : null;
-  if (clip) {
-    return { title: note.title, file, clip: { ...clip, id, title: note.title, notePath: file, attachments, vault },
-      reply: '✅ 已保存链接：' + note.title + '\n⏳ 正在用浏览器打开' + clip.name + '抓取全文' + (clip.mode === 'page' ? '和视频' : '') + '，完成后告诉你。' };
+  if (entries.length) {
+    if (note.title || body.some(Boolean)) entries.push(writeNote(note, body, clipTarget(note.source)));
+    const count = entries.filter(entry => entry.clip).length;
+    return { entries, reply: '✅ 已分别保存为 ' + entries.length + ' 篇笔记。' +
+      (count ? '\n⏳ 正在逐条读取 ' + count + ' 个链接，能获取的正文和附件会补到对应笔记。' : '') +
+      (problems.length ? '\n⚠️ 部分内容未保存：' + problems.slice(0, 3).join('；') : '') };
   }
+  const { file, clip } = writeNote(note, body, usable.length === 1 && usable[0].type === 1 ? clipTarget(note.source) : null);
+  if (clip) {
+    return { title: note.title, file, clip,
+      reply: '✅ 已保存链接：' + note.title + (clip.mode === 'channels'
+        ? '\n⏳ 正在检查视频号分享页能否保存视频。'
+        : '\n⏳ 正在用浏览器打开' + clip.name + '抓取全文' + (clip.mode === 'page' ? '和视频' : '') + '，完成后告诉你。') };
+  }
+  if (note.tags.includes('视频号') && !note.tags.includes('视频') && !problems.length && !savedFiles.length)
+    return { title: note.title, file, reply: '已保存视频号分享信息，未收到视频文件。要保存视频，请直接发送原视频文件。' };
   const prefix = problems.length ? '⚠️ 已保存，但有内容没下载下来：' + problems.join('；') + '\n' : '✅ 已保存到笔记库：';
   return { reply: prefix + note.title, title: note.title, file };
 }
@@ -583,13 +764,15 @@ export async function saveMessage(message, vault) {
 // 能单独处理一个网址的平台插件。page：插件打开详情页读取正文、图片和视频；article：插件按文章读取正文排版和图片。
 const CLIP_RULES = [
   { key: 'xhs', name: '小红书', mode: 'page',
-    test: url => (/(^|\.)xiaohongshu\.com$/.test(url.hostname) && /^\/(?:explore|discovery\/item)\/[0-9a-f]{24}/i.test(url.pathname)) || url.hostname === 'xhslink.com' },
+    test: url => (/(^|\.)(xiaohongshu|rednote)\.com$/.test(url.hostname) && /^\/(?:explore|discovery\/item)\/[0-9a-f]{24}/i.test(url.pathname)) || url.hostname === 'xhslink.com' },
   { key: 'douyin', name: '抖音', mode: 'page',
     test: url => (/(^|\.)douyin\.com$/.test(url.hostname) && (url.hostname === 'v.douyin.com' || /^\/(?:video|note)\/\d+/.test(url.pathname))) ||
       (/(^|\.)iesdouyin\.com$/.test(url.hostname) && /^\/share\/(?:video|note)\/\d+/.test(url.pathname)) },
   { key: 'bilibili', name: 'B 站', mode: 'page',
     test: url => url.hostname === 'b23.tv' || (/^(?:www\.|m\.)?bilibili\.com$/.test(url.hostname) && /^\/video\/(?:BV[0-9A-Za-z]{10}|av\d+)/i.test(url.pathname)),
     rewrite: url => { if (url.hostname === 'm.bilibili.com' || url.hostname === 'bilibili.com') url.hostname = 'www.bilibili.com'; return url; } },
+  { key: 'wechat', name: '视频号', mode: 'channels', video: () => true,
+    test: url => url.host === 'weixin.qq.com' && !url.username && !url.password && /^\/sph\/[\w-]+\/?$/.test(url.pathname) },
   { key: 'wechat', name: '公众号文章', mode: 'article', test: url => url.hostname === 'mp.weixin.qq.com' && /^\/s\b/.test(url.pathname) },
   { key: 'zhihu', name: '知乎', mode: 'article',
     test: url => (url.hostname === 'zhuanlan.zhihu.com' && /^\/p\/\d+/.test(url.pathname)) ||
@@ -600,10 +783,23 @@ const CLIP_RULES = [
     video: url => /^\/video\//.test(url.pathname) }
 ];
 
+// 合并转发中的普通网页卡片也交给微信扩展的文章阅读器。不要自动打开正文里随手提到的陌生网址。
+function articleCard(shared) {
+  if (shared.kind !== '链接' || !shared.url) return null;
+  let url;
+  try { url = new URL(shared.url); } catch { return null; }
+  if (url.protocol !== 'https:' || url.port || url.username || url.password ||
+      !/\.[a-z]{2,}$/i.test(url.hostname) || /\.(?:localhost|local|internal|lan|home|invalid|test|onion)$/i.test(url.hostname))
+    return null;
+  return { plugin: 'wechat', name: '网页文章', mode: 'article', url: url.href, video: false,
+    noteId: 'clip-' + crypto.createHash('sha1').update(url.href).digest('hex').slice(0, 16) };
+}
+
 export function clipTarget(value) {
+  if (!value) return null;
   let url;
   try { url = new URL(value); } catch { return null; }
-  if (!['https:', 'http:'].includes(url.protocol)) return null;
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port) return null;
   const rule = CLIP_RULES.find(candidate => candidate.test(url));
   if (!rule) return null;
   if (rule.rewrite) url = rule.rewrite(url);
@@ -614,13 +810,20 @@ export function clipTarget(value) {
 
 const clipsDir = path.join(stateDir, 'clips');
 
-function queueClip(clip, message) {
+function queueClip(clip, message, notify = true) {
   fs.mkdirSync(clipsDir, { recursive: true });
-  const task = { ...clip, toUser: message.from_user_id, contextToken: message.context_token, created: new Date().toISOString() };
+  const task = { ...clip, browser: settings().Browser, toUser: message.from_user_id, contextToken: message.context_token, created: new Date().toISOString() };
   const file = path.join(clipsDir, clip.id + '.json');
   fs.writeFileSync(file + '.tmp', JSON.stringify(task, null, 2));
   fs.renameSync(file + '.tmp', file);
-  emit('clip', { plugin: clip.plugin, title: clip.title });
+  if (notify) emit('clip', { plugin: clip.plugin, title: clip.title, mode: clip.mode });
+  log('抓全文', '交给浏览器的' + clip.name + '插件：' + clip.url);
+}
+
+export function channelsReply(result) {
+  if (result.ok && result.video) return '✅ 视频已保存到笔记：' + result.title;
+  return '⚠️ 已保存链接，未保存视频。' + (result.error || '分享页没有提供可保存的视频。') +
+    '\n如果有原视频，请从相册或文件中直接发给我。';
 }
 
 // 插件处理完后，归档服务在 clips 目录写入 <编号>.result.json；读到后回复微信并清理。
@@ -630,16 +833,218 @@ async function checkClipResults() {
     const file = path.join(clipsDir, name);
     let result;
     try { result = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { continue; }
+    // 同一人同时只能有一段扫码对话。不同平台的失败结果留在磁盘，下轮再检查。
+    if (shouldCheckLogin(result)) {
+      const active = [...logins.values()].find(entry => entry.toUser === result.toUser);
+      if (active) {
+        if (active.plugin !== result.task.plugin || !active.clip || active.clip.browser !== result.task.browser) continue;
+        active.waiting.push(result.task);
+        log('登录', active.name + '：又有一篇笔记等待本次登录');
+        fs.rmSync(file, { force: true });
+        continue;
+      }
+    }
     fs.rmSync(file, { force: true });
+    if (result.task?.mode === 'channels') {
+      const text = channelsReply(result);
+      if (result.ok && result.video) emit('saved', { title: result.title + '（视频）' });
+      else status(text.split('\n')[0], 'muted');
+      log('视频号', text);
+      await reply(account, { from_user_id: result.toUser, context_token: result.contextToken }, text);
+      continue;
+    }
+    log('抓全文', (result.ok ? '完成：' + result.title : '失败：' + result.error) + (result.task ? '（' + result.task.plugin + '）' : ''));
     const media = [];
     if (result.expectedImages) media.push('图片 ' + result.images + '/' + result.expectedImages);
     if (result.expectedVideo) media.push(result.video ? '视频已保存' : '视频没能保存');
     const text = result.ok
       ? '📄 全文已补进笔记：' + result.title + (media.length ? '（' + media.join(' · ') + '）' : '')
-      : '⚠️ 全文没抓到：' + result.error + '\n链接已经保存在笔记里。';
+      : '⚠️ ' + (result.task?.record ? '「' + result.task.title.slice(0, 50) + '」' : '') +
+        '全文没抓到：' + result.error + '\n链接已经保存在笔记里。';
     if (result.ok) emit('saved', { title: result.title + '（全文）' });
     else status('ClawBot 链接的全文没抓到：' + result.error, 'error');
+    // 需要登录的平台抓取失败时，先让浏览器检查是否没登录：没登录就在微信里引导登录，登录后重新抓；已登录才回复失败原因。
+    if (shouldCheckLogin(result)) {
+      startLogin({ plugin: result.task.plugin, toUser: result.toUser, contextToken: result.contextToken, clip: result.task, failure: text });
+      continue;
+    }
     await reply(account, { from_user_id: result.toUser, context_token: result.contextToken }, text);
+  }
+}
+
+// ---------- 在微信里帮浏览器登录（配合 login.mjs） ----------
+
+const loginsDir = path.join(stateDir, 'logins');
+const logins = new Map(); // 编号 → 进行中的登录对话
+const LOGIN_AFTER_FAILURE = new Set(['xhs', 'douyin', 'bilibili', 'zhihu', 'csdn', 'toutiao']);
+export function shouldCheckLogin(result) {
+  return !result.ok && result.checkLogin !== false && !result.task?.afterLogin && LOGIN_AFTER_FAILURE.has(result.task?.plugin);
+}
+const LOGIN_NAMES = {
+  xhs: ['小红书'], douyin: ['抖音'], bilibili: ['b站', '哔哩哔哩', 'bilibili'], wechat: ['文件传输助手', '微信文件传输助手'],
+  zhihu: ['知乎'], csdn: ['csdn'], tieba: ['贴吧', '百度贴吧', '百度'], toutiao: ['头条', '今日头条'], yuque: ['语雀'],
+  yinxiang: ['印象笔记', '印象'], youdao: ['有道', '有道云笔记', '有道云'], qzone: ['qq空间'], weibo: ['微博']
+};
+
+function loginPlugin(text) {
+  const name = text.trim().toLowerCase().replace(/\s+/g, '');
+  return Object.keys(LOGIN_NAMES).find(key => LOGIN_NAMES[key].includes(name)) ?? null;
+}
+
+export function startLogin({ plugin, toUser, contextToken, clip, failure }) {
+  // 同一个人之前的登录还在进行：通知浏览器停下，不然它会继续等扫码，新的登录要排在后面。
+  for (const [id, entry] of logins) if (entry.toUser === toUser) { endLogin(id); writeLoginInput(id, 'cancel'); }
+  fs.mkdirSync(loginsDir, { recursive: true });
+  const id = 'login-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex');
+  logins.set(id, { id, plugin, name: LOGINS[plugin].name, toUser, contextToken, clip, waiting: [], failure, started: Date.now(), events: 0, methods: null });
+  const file = path.join(loginsDir, id + '.json');
+  fs.writeFileSync(file + '.tmp', JSON.stringify({ id, plugin, browser: settings().Browser, check: true }));
+  fs.renameSync(file + '.tmp', file);
+  emit('login', { plugin, name: LOGINS[plugin].name });
+  log('登录', '请浏览器打开' + LOGINS[plugin].name + '的登录页（' + id + '）');
+  return id;
+}
+
+function endLogin(id) {
+  logins.delete(id);
+  if (!fs.existsSync(loginsDir)) return;
+  for (const name of fs.readdirSync(loginsDir).filter(file => file.startsWith(id))) fs.rmSync(path.join(loginsDir, name), { force: true });
+}
+
+function writeLoginInput(id, choice) {
+  const file = path.join(loginsDir, id + '.input.json');
+  fs.writeFileSync(file + '.tmp', JSON.stringify({ choice }));
+  fs.renameSync(file + '.tmp', file);
+}
+
+// 收到的消息是登录对话的一部分时返回要回复的文字（空字符串表示不回复），不是则返回 null。
+function loginCommand(message) {
+  const items = (message.item_list ?? []).filter(item => item.type === 1);
+  if (items.length !== 1 || message.item_list.length !== 1) return null;
+  const text = (items[0].text_item?.text ?? '').trim();
+  const entry = [...logins.values()].reverse().find(item => item.toUser === message.from_user_id);
+  if (entry && /^(0|取消|算了|不登录了?)$/.test(text)) {
+    // 浏览器还没接手就删掉请求；已接手的通过 input 文件通知它关掉登录窗口，之后它发来的结束消息不再转发。
+    fs.rmSync(path.join(loginsDir, entry.id + '.json'), { force: true });
+    writeLoginInput(entry.id, 'cancel');
+    logins.delete(entry.id);
+    return '已取消登录。' + (entry.failure ? '链接已经保存在笔记里。' : '');
+  }
+  if (entry?.methods && /^[1-9]$/.test(text)) {
+    const method = entry.methods[Number(text) - 1];
+    if (!method) return '请回复 1–' + entry.methods.length + ' 选择登录方式，回复 0 取消。';
+    entry.methods = null;
+    writeLoginInput(entry.id, method.key);
+    return '';
+  }
+  const match = /^登录\s*(.+)$/.exec(text);
+  if (match) {
+    const plugin = loginPlugin(match[1]);
+    if (!plugin) return '还不支持登录「' + match[1].trim() + '」。可以登录：' + Object.values(LOGINS).map(item => item.name).join('、') + '。';
+    startLogin({ plugin, toUser: message.from_user_id, contextToken: message.context_token });
+    return '⏳ 正在用电脑上的浏览器打开' + LOGINS[plugin].name + '的登录页…';
+  }
+  return null;
+}
+
+export function clipAfterLogin(task, event) {
+  const { retried, ...clip } = task;
+  return { ...clip, afterLogin: true, browser: event.browser ?? task.browser, loginOrigin: event.origin };
+}
+
+function requeueClip(task, event) {
+  const clip = clipAfterLogin(task, event);
+  fs.mkdirSync(clipsDir, { recursive: true });
+  const file = path.join(clipsDir, clip.id + '.json');
+  fs.writeFileSync(file + '.tmp', JSON.stringify(clip, null, 2));
+  fs.renameSync(file + '.tmp', file);
+  log('抓全文', clip.name + '登录后重抓（' + clip.browser + '，' + (clip.loginOrigin ?? '原站点') + '）');
+  emit('clip', { plugin: clip.plugin, title: clip.title });
+}
+
+async function handleLoginEvent(entry, event) {
+  log('登录', entry.name + '：' + event.type + (event.text ? ' ' + event.text : '') + (event.method ? ' ' + event.method : ''));
+  const target = { from_user_id: entry.toUser, context_token: entry.contextToken };
+  const say = text => reply(account, target, text);
+  switch (event.type) {
+    case 'started':
+      // 浏览器已接手登录请求，正在打开页面和检查登录状态。不需要回复用户，entry.events 递增后就不会被 150 秒超时判定为"一直没有接手"。
+      return;
+    case 'already':
+      // 小红书可能已登录海外站，但分享卡片仍是国内站的地址。用已确认的站点再抓一轮。
+      if (entry.clip && (entry.waiting.length || (entry.plugin === 'xhs' && event.origin && new URL(entry.clip.url).origin !== event.origin))) {
+        endLogin(entry.id);
+        for (const task of [entry.clip, ...entry.waiting]) requeueClip(task, event);
+        return say('✅ ' + entry.name + '已登录。⏳ 正在重新抓取全文…');
+      }
+      endLogin(entry.id);
+      return say(entry.failure ?? '✅ ' + entry.name + '已经是登录状态。');
+    case 'choose':
+      entry.methods = event.methods;
+      return say(entry.name + '需要登录' + (entry.clip ? '才能抓全文' : '') + '。回复数字选择登录方式：\n' +
+        event.methods.map((method, index) => (index + 1) + ' ' + (method.key === 'wechat' ? '微信扫码（长按图片识别二维码）' : '用' + method.app + ' App 扫码')).join('\n') +
+        '\n0 取消');
+    case 'qr': {
+      entry.methods = null;
+      const hint = event.method === 'wechat'
+        ? '长按下面的二维码，识别后在微信里确认登录' + entry.name + '。'
+        : '用' + event.app + ' App 的「扫一扫」登录' + entry.name + '：先保存下面的图片，再在扫一扫里选「相册」。';
+      await say((event.refreshed ? '二维码已刷新。' : '') + hint + '\n回复 0 取消。');
+      try { await sendImage(account, target, event.file); }
+      catch (error) { log('出错', '二维码图片发送失败：' + error.message); await say('⚠️ 二维码图片没发出去：' + error.message + '。请在电脑上登录' + entry.name + '。'); }
+      return;
+    }
+    case 'scanned':
+      return say('已扫码，请在手机' + (event.app === '微信' ? '微信' : '的' + event.app + ' App ') + '上确认登录。');
+    case 'success':
+      endLogin(entry.id);
+      if (entry.clip) {
+        // 登录窗口刚关闭，等一会儿让 Cookie 持久化到浏览器 profile，再重新排队让扩展抓取。
+        await sleep(3000);
+        for (const task of [entry.clip, ...entry.waiting]) requeueClip(task, event);
+      }
+      return say('✅ ' + entry.name + '已登录。' + (entry.clip ? '⏳ 正在重新抓取全文…' : ''));
+    case 'end':
+      endLogin(entry.id);
+      await say(event.text + (entry.failure ? '\n链接已经保存在笔记里。' : ''));
+      if (event.image && fs.existsSync(event.image)) await sendImage(account, target, event.image).catch(error => log('出错', '页面截图发送失败：' + error.message));
+      return;
+  }
+}
+
+// 清理已结束的登录留下的文件（取消后浏览器发来的结束消息、二维码截图）。
+function cleanLogins() {
+  if (!fs.existsSync(loginsDir)) return;
+  for (const name of fs.readdirSync(loginsDir)) {
+    const id = /^(login-\d+-[0-9a-f]+)/.exec(name)?.[1];
+    const file = path.join(loginsDir, name);
+    if (id && !logins.has(id) && Date.now() - fs.statSync(file).mtimeMs > 15 * 60000) fs.rmSync(file, { force: true });
+  }
+}
+
+async function checkLogins() {
+  if (Math.random() < 0.02) cleanLogins();
+  if (!account || !logins.size) return;
+  for (const entry of [...logins.values()]) {
+    const events = fs.existsSync(loginsDir)
+      ? fs.readdirSync(loginsDir).filter(name => name.startsWith(entry.id + '.out.')).sort() : [];
+    for (const name of events) {
+      const file = path.join(loginsDir, name);
+      let event;
+      try { event = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { continue; }
+      fs.rmSync(file, { force: true });
+      entry.events++;
+      await handleLoginEvent(entry, event);
+      if (!logins.has(entry.id)) break;
+    }
+    // 浏览器一直没接手（没打开、选了不支持的浏览器）：90 秒后放弃；接手后最多 12 分钟。
+    const age = Date.now() - entry.started;
+    if (logins.has(entry.id) && ((!entry.events && age > 150000) || age > 12 * 60000)) {
+      log('登录', entry.name + '：浏览器' + (entry.events ? '超过 12 分钟没完成' : '一直没有接手') + '，放弃');
+      endLogin(entry.id);
+      await reply(account, { from_user_id: entry.toUser, context_token: entry.contextToken },
+        entry.failure ?? '⚠️ 电脑上的浏览器没有响应，没能打开' + entry.name + '的登录页。');
+    }
   }
 }
 
@@ -670,8 +1075,8 @@ function main() {
   setInterval(() => {
     if (checking) return;
     checking = true;
-    checkClipResults().catch(() => {}).finally(() => { checking = false; });
-  }, 3000);
+    checkClipResults().then(checkLogins).catch(error => log('出错', error.stack ?? error.message)).finally(() => { checking = false; });
+  }, 1500);
   const input = readline.createInterface({ input: process.stdin });
   input.on('line', line => {
     let command;

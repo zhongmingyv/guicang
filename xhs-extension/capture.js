@@ -4,7 +4,7 @@ export function inspectPage(action) {
     try {
       const url = new URL(value, location.href);
       const match = route.exec(url.pathname);
-      if (url.origin === 'https://www.xiaohongshu.com' && match)
+      if ((url.origin === 'https://www.xiaohongshu.com' || url.origin === 'https://www.rednote.com') && match)
         return { id: match[1].toLowerCase(), url: url.href };
     } catch { /* ignore invalid links */ }
     return null;
@@ -20,8 +20,9 @@ export function inspectPage(action) {
     url.searchParams.set('tab', 'fav');
     return url.href;
   }
-  const blocked = /^(?:\/404|\/login|\/captcha|\/website-login)(?:\/|$)/.test(location.pathname);
-  if (blocked) return { blocked: true };
+  if (/^\/(?:login|website-login)(?:\/|$)/.test(location.pathname)) return { blocked: true, reason: 'login' };
+  if (/^\/(?:captcha|verify)(?:\/|$)/.test(location.pathname)) return { blocked: true, reason: 'verify' };
+  if (/^\/404(?:\/|$)/.test(location.pathname)) return { blocked: true, reason: 'missing' };
   const favoritesTab = [...document.querySelectorAll('.reds-tab-item, [role="tab"]')]
     .find(element => visible(element) && /^(?:收藏|Saved|Favou?rites)$/i.test(plain(element)));
   const favorites = profileRoute.test(location.pathname) && Boolean(favoritesTab &&
@@ -55,7 +56,7 @@ export function inspectPage(action) {
     try {
       const url = new URL(value, location.href);
       if (url.protocol === 'https:' && !url.username && !url.password &&
-          (url.hostname === 'www.xiaohongshu.com' || /(^|\.)xhscdn\.com$/.test(url.hostname)))
+          (/^www\.(xiaohongshu|rednote)\.com$/.test(url.hostname) || /(^|\.)(xhscdn|rednotecdn)\.com$/.test(url.hostname)))
         return url.href;
     } catch { /* an unretrievable attachment */ }
     return '';
@@ -86,10 +87,20 @@ export function inspectPage(action) {
   }
 
   const active = noteLink(location.href) || noteLink(document.querySelector('link[rel="canonical"]')?.href);
-  const titleElement = document.querySelector('#detail-title');
-  const body = document.querySelector('#detail-desc') || document.querySelector('#noteContainer .note-content .desc');
   const container = document.querySelector('#noteContainer, .note-detail-mask, [class~="note-detail"]');
-  if (!active || (!titleElement && !body && !(container && meta('og:title')))) return { links: [...urls.values()] };
+  const titleElement = document.querySelector('#detail-title') || container?.querySelector('.note-content .title');
+  const body = document.querySelector('#detail-desc') || container?.querySelector('.note-content .desc');
+  const modal = [...document.querySelectorAll('.login-container, .login-modal, [role="dialog"], .captcha-container')].find(visible);
+  const message = plain(modal || document.querySelector('.error-container, .not-found, .note-error'));
+  if (/安全验证|滑动验证|验证后继续|Security verification/i.test(message))
+    return { blocked: true, reason: 'verify' };
+  if (/笔记不存在|笔记已删除|笔记暂时无法浏览|该内容无法展示|仅作者可见/.test(message))
+    return { blocked: true, reason: 'missing' };
+  if (!plain(body) && /登录后|扫码登录|Log in|Sign in/i.test(message))
+    return { links: [...urls.values()], reason: 'login' };
+  if (!active || (!titleElement && !body && !(container && meta('og:title')))) {
+    return { links: [...urls.values()], reason: active ? 'empty' : 'redirect' };
+  }
 
   const title = plain(titleElement) || meta('og:title') || '小红书笔记';
   const author = plain((container || document).querySelector('.author-container .username, .author-wrapper .username, .author .username'));
@@ -107,9 +118,11 @@ export function inspectPage(action) {
   }
   const cover = media(meta('og:image'));
   if (!images.size && cover) images.set(cover, cover);
+  const text = plain(body) || meta('og:description');
+  if (!text && !images.size && !videoUrl) return { links: [...urls.values()], reason: 'empty' };
   return {
     links: [...urls.values()],
-    detail: { ...active, title, author, text: plain(body) || meta('og:description'),
+    detail: { ...active, title, author, text,
       images: [...images.values()].slice(0, 20), video, videoUrl }
   };
 }

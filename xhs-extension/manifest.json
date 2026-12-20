@@ -11,6 +11,8 @@
   "host_permissions": [
     "https://www.xiaohongshu.com/*",
     "https://*.xhscdn.com/*",
+    "https://www.rednote.com/*",
+    "https://*.rednotecdn.com/*",
     "http://127.0.0.1/*"
   ],
   "action": {
