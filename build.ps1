@@ -10,7 +10,7 @@ if (Get-Process -Name '归仓' -ErrorAction SilentlyContinue | Where-Object { $_
 # 平台按钮的 logo 也嵌入为资源，名字是 logo-<平台键>.png。
 $logos = Get-ChildItem (Join-Path $PSScriptRoot 'logos') -Filter *.png | ForEach-Object { '-resource:logos\' + $_.Name + ',logo-' + $_.Name }
 & $csc -nologo -target:winexe -codepage:65001 '-out:归仓.exe' '-win32icon:guicang.ico' '-resource:guicang.ico,guicang.ico' @logos `
-  -r:System.Web.Extensions.dll -r:System.Windows.Forms.dll -r:System.Drawing.dll `
-  App.cs Clients.cs Notes.cs Bookmarks.cs Updater.cs ClawBot.cs
+  -r:System.Web.Extensions.dll -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:System.Security.dll `
+  App.cs Clients.cs Notes.cs Bookmarks.cs Updater.cs ClawBot.cs SearchSettings.cs AppBots.cs
 if ($LASTEXITCODE -ne 0) { throw '编译失败。' }
 Write-Host '已生成 归仓.exe'

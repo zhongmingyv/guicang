@@ -26,7 +26,7 @@ if ([version]$nodeVersion -lt [version]'22.13.0') { throw "需要 Node 22.13 或
 
 & (Join-Path $PSScriptRoot 'build.ps1')
 
-# 运行时依赖（ClawBot 的二维码和语音解码）按 package-lock.json 装好，再打进安装包。
+# 按 package-lock.json 安装机器人运行时依赖，再打进安装包。
 Push-Location $PSScriptRoot
 try {
   & npm.cmd ci --omit=dev --no-audit --no-fund

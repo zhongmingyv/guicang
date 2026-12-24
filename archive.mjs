@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { createSchedule } from './schedule.mjs';
 import { createHistory, normalizeItemId, sourceKey } from './archive-history.mjs';
 import { mergeMp4 } from './media-tools.mjs';
+import { BOT_FOLDERS } from './bot-notes.mjs';
 
 export const archivePort = 17483;
 const limits = new Map([
@@ -187,7 +188,7 @@ function markdown(job, time) {
   return { body: lines.join('\n') + '\n', images: pictures.length, video: videos.length > 0 };
 }
 
-// ClawBot 抓全文任务：每个任务是 clips 目录里的 <编号>.json，处理结果写成 <编号>.result.json 交回 clawbot.mjs 回复微信。
+// 每个抓全文任务是 clips 目录里的 <编号>.json，处理结果写成 <编号>.result.json，交回原机器人。
 // 领取后 15 分钟内不再分给其他归档页；归仓或浏览器中途关闭时，下次打开会重新领取。
 function clipQueue(directory) {
   const claims = new Map();
@@ -228,7 +229,7 @@ function clipQueue(directory) {
       const task = read(id);
       if (!task) return;
       const file = path.join(directory, id + '.result.json');
-      // 附上原任务：抓取失败、登录后 clawbot.mjs 用它重新排队。
+      // 附上原任务，原机器人可在登录后重新排队。
       fs.writeFileSync(file + '.tmp', JSON.stringify({ ...result, id, toUser: task.toUser, contextToken: task.contextToken, task }));
       fs.renameSync(file + '.tmp', file);
       fs.rmSync(path.join(directory, id + '.json'), { force: true });
@@ -236,8 +237,9 @@ function clipQueue(directory) {
   };
 }
 
-// 全文写回 ClawBot 笔记：用插件读到的标题、正文和附件重写笔记，来源记为 ClawBot，原来收到的消息附在最后。
+// 全文保持原机器人来源。旧微信任务不含 channel。
 function clipNote(generated, job) {
+  const source = BOT_FOLDERS[job.clip.channel ?? 'clawbot'];
   let previous = '';
   try { previous = fs.readFileSync(job.target, 'utf8'); } catch { /* 用户删掉了原笔记时照样写入全文 */ }
   previous = previous.replace(/\r\n?/g, '\n');
@@ -248,7 +250,7 @@ function clipNote(generated, job) {
   for (const line of front.split('\n')) {
     if (line.startsWith('source_key:')) continue;
     if (line.startsWith('source_plugin:')) {
-      lines.push('source_plugin: "ClawBot"', 'clip_plugin: ' + JSON.stringify(job.plugin.name), 'received: ' + received);
+      lines.push('source_plugin: ' + JSON.stringify(source), 'clip_plugin: ' + JSON.stringify(job.plugin.name), 'received: ' + received);
       if (job.clip.record) lines.push('forwarded_by: ' + JSON.stringify(job.clip.record.author), 'sent_at: ' + JSON.stringify(job.clip.record.sentAt));
       continue;
     }
@@ -257,10 +259,10 @@ function clipNote(generated, job) {
       continue;
     }
     lines.push(line);
-    if (line === 'tags:') lines.push('  - "ClawBot"');
+    if (line === 'tags:') lines.push('  - ' + JSON.stringify(source));
     if (line === 'tags:' && job.clip.record) lines.push('  - "聊天记录"');
   }
-  return '---\n' + lines.join('\n') + '\n---\n' + rest.trimEnd() + '\n\n---\n\n## ClawBot 收到的消息\n\n' + original + '\n';
+  return '---\n' + lines.join('\n') + '\n---\n' + rest.trimEnd() + '\n\n---\n\n## ' + source + ' 收到的消息\n\n' + original + '\n';
 }
 
 export async function startArchive({ plugins, settingsFile, port = archivePort, report = () => {}, resolveOrigin, openScheduledTab }) {
@@ -370,7 +372,7 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
         send(200, { token });
         return;
       }
-      // ClawBot 转来的单个链接：clawbot.mjs 把任务写在 state/clawbot/clips，对应平台的归档页来领取，读完原文后补进 ClawBot 笔记。
+      // 对应平台的归档页来领取机器人转来的链接，读完原文后补进原笔记。
       if (request.method === 'POST' && request.url === '/clip/next') {
         const { browser } = request.headers['content-length'] > 0 ? await readJson(request) : {};
         send(200, { task: clips.next(plugin, browser) });
@@ -387,13 +389,15 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
       if (request.method === 'POST' && request.url === '/clip/start') {
         const input = await readJson(request);
         const task = clips.claimed(input.token, plugin);
-        if (!task) { send(404, { error: '这个 ClawBot 任务已经处理过或已失效。' }); return; }
+        if (!task) { send(404, { error: '这个机器人任务已经处理过或已失效。' }); return; }
         const note = metadata({ ...input, id: archiveId.test(input.id ?? '') ? input.id : task.noteId }, plugin);
         const vault = selectedVault(settingsFile);
         let taskVault = '';
         try { taskVault = fs.realpathSync(task.vault); } catch { /* 原笔记库已不存在 */ }
         if (taskVault.toLowerCase() !== vault.root.toLowerCase()) throw new Error('归仓已切换笔记库，这个链接不再补全文。');
-        const notes = path.dirname(task.notePath), attachments = childFolder(childFolder(vault.root, 'ClawBot'), '附件');
+        const source = BOT_FOLDERS[task.channel ?? 'clawbot'];
+        if (typeof source !== 'string') throw new Error('未知的机器人来源。');
+        const notes = path.dirname(task.notePath), attachments = childFolder(childFolder(vault.root, source), '附件');
         if (jobs.size >= 30) throw new Error('归档队列已满，请稍后重试。');
         let folder = task.id + '-全文';
         for (let index = 2; fs.existsSync(path.join(attachments, folder)); index++) folder = task.id + '-全文-' + index;
@@ -482,7 +486,7 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
         const temporary = job.target + '.' + token + '.tmp';
         // 文件名换成原文标题，编号不变。
         const name = job.note.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 75)
-          .replace(/^[. ]+|[. ]+$/g, '') || 'ClawBot';
+          .replace(/^[. ]+|[. ]+$/g, '') || BOT_FOLDERS[job.clip.channel ?? 'clawbot'];
         const renamed = path.join(job.notes, name + ' - ' + job.clip.id + '.md');
         let moved = false;
         try {
@@ -502,8 +506,9 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
         }
         clips.finish(job.clip.id, { ok: true, title: job.note.title, images: output.images, expectedImages: Math.max(job.note.expectedImages, output.images),
           video: output.video, expectedVideo: job.note.video });
-        report('archive', job.clip.mode === 'channels' ? 'ClawBot · 视频号 · ' + job.note.title :
-          'ClawBot · ' + job.plugin.name + ' · ' + job.note.title + '（全文）');
+        const source = BOT_FOLDERS[job.clip.channel ?? 'clawbot'];
+        report('archive', job.clip.mode === 'channels' ? source + ' · 视频号 · ' + job.note.title :
+          source + ' · ' + job.plugin.name + ' · ' + job.note.title + '（全文）');
         send(200, { saved: true, images: output.images, video: output.video });
         return;
       }

@@ -19,6 +19,7 @@ namespace EdgeObsidian
         public string Vault { get; set; }
         public bool ArchiveInitialized { get; set; }
         public string Browser { get; set; }
+        public Dictionary<string, ClawBotSearchOptions> ClawBotSearch { get; set; }
     }
 
     internal static class Program
@@ -95,47 +96,67 @@ namespace EdgeObsidian
             StartPosition = FormStartPosition.CenterScreen;
             // 平台按钮每行 3 个，每多一行窗口加高 44；「绑定 Bot」一栏高 BotCardHeight。
             int extra = ((Platforms.Length + 2) / 3 - 3) * 44;
-            const int BotCardHeight = 126;
-            ClientSize = new Size(720, 610 + BotCardHeight + extra);
-            MinimumSize = new Size(680, 615 + BotCardHeight + extra);
+            const int BotCardHeight = 98;
+            int height = 86 + 186 + BotCardHeight + 256 + extra + 46;
+            ClientSize = new Size(720, height);
+            MinimumSize = SizeFromClientSize(new Size(680, height - 8));
             BackColor = Color.FromArgb(243, 244, 249);
             ForeColor = Ink;
             Font = new Font("Microsoft YaHei UI", 9F);
             AutoScaleMode = AutoScaleMode.Dpi;
 
             var layout = Grid(1, 5);
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 94));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 136));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 186));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, BotCardHeight));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 256 + extra));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(layout);
 
-            var header = Grid(1, 2);
+            var header = Grid(2, 2);
             header.BackColor = Ink;
-            header.Padding = new Padding(24, 14, 24, 14);
+            header.Padding = new Padding(24, 10, 24, 10);
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 94));
             header.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
+            header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             header.Controls.Add(Label("归仓", 19F, FontStyle.Bold, Color.White), 0, 0);
             header.Controls.Add(Label("将浏览器收藏和扩展传入的内容保存到本地笔记库。", 9.5F, FontStyle.Regular, Color.FromArgb(224, 224, 242)), 0, 1);
+            var settingsButton = BuildSettingsButton();
+            header.Controls.Add(settingsButton, 1, 0);
+            header.SetRowSpan(settingsButton, 2);
             layout.Controls.Add(header, 0, 0);
 
             // 笔记库就是一个本地文件夹，不要求安装 Obsidian。
-            var destination = Card(2, 3, 14);
+            var destination = Card(3, 5, 14);
             destination.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            destination.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+            destination.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 86));
+            destination.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 129));
             destination.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
             destination.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            destination.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            destination.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+            destination.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var heading = Label("笔记库", 11F, FontStyle.Bold, Ink);
             destination.Controls.Add(heading, 0, 0);
-            destination.SetColumnSpan(heading, 2);
+            destination.SetColumnSpan(heading, 3);
             vault = new TextBox { Dock = DockStyle.Fill, ReadOnly = true, BackColor = Color.White, Margin = new Padding(0, 6, 6, 4),
                 AccessibleName = "笔记库目录" };
             destination.Controls.Add(vault, 0, 1);
             var choose = Button("选择…", false);
             destination.Controls.Add(choose, 1, 1);
+            archiveButton = Button("打开笔记库 ▾", false);
+            archiveButton.Margin = new Padding(8, 1, 0, 1);
+            destination.Controls.Add(archiveButton, 2, 1);
             vaultStatus = Label("", 9F, FontStyle.Regular, Muted);
             destination.Controls.Add(vaultStatus, 0, 2);
-            destination.SetColumnSpan(vaultStatus, 2);
+            destination.SetColumnSpan(vaultStatus, 3);
+            var recent = Label("最近归档", 9.5F, FontStyle.Bold, Ink);
+            destination.Controls.Add(recent, 0, 3);
+            destination.SetColumnSpan(recent, 3);
+            archiveStatus = Label("等待归档", 9F, FontStyle.Regular, Muted);
+            destination.Controls.Add(archiveStatus, 0, 4);
+            destination.SetColumnSpan(archiveStatus, 3);
             layout.Controls.Add(destination, 0, 1);
             layout.Controls.Add(BuildBotCard(), 0, 2);
 
@@ -163,7 +184,7 @@ namespace EdgeObsidian
                 var choice = Browsers[index];
                 bool available = installed.Contains(choice[0]);
                 var radio = new RadioButton { Text = available ? choice[1] : "", Checked = available && choice[0] == settings.Browser,
-                    Enabled = available, AutoSize = true, Margin = new Padding(0, 7, available ? 22 : 0, 0),
+                    Enabled = available, AutoSize = true, Margin = new Padding(0, 7, available ? 16 : 0, 0),
                     Cursor = available ? Cursors.Hand : Cursors.Default, AccessibleName = choice[1] };
                 radio.CheckedChanged += delegate
                 {
@@ -176,7 +197,7 @@ namespace EdgeObsidian
                 if (!available)
                 {
                     var download = new LinkLabel { Text = choice[1] + "（点击下载）", AutoSize = true,
-                        Margin = new Padding(0, 9, 22, 0), LinkColor = Accent };
+                        Margin = new Padding(0, 9, 16, 0), LinkColor = Accent };
                     // Chrome for Testing 由工具自己下载安装到工具目录；其他浏览器打开官网下载页。
                     if (choice[0] == "chrome")
                         download.LinkClicked += delegate { InstallChrome(radio, download); };
@@ -206,35 +227,19 @@ namespace EdgeObsidian
             browser.SetColumnSpan(browserStatus, columns);
             layout.Controls.Add(browser, 0, 3);
 
-            var footer = Grid(2, 3);
-            footer.Margin = new Padding(33, 0, 24, 12);
+            var footer = Grid(2, 1);
+            footer.Margin = new Padding(24, 0, 24, 12);
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 137));
-            footer.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
-            footer.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            footer.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
-            footer.Controls.Add(Label("最近归档", 9.5F, FontStyle.Bold, Ink), 0, 0);
-            archiveStatus = Label("等待归档", 9F, FontStyle.Regular, Muted);
-            footer.Controls.Add(archiveStatus, 0, 1);
-            archiveButton = Button("打开笔记库 ▾", false);
-            archiveButton.Margin = new Padding(8, 7, 0, 3);
-            footer.Controls.Add(archiveButton, 1, 0);
-            footer.SetRowSpan(archiveButton, 2);
-            var about = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, WrapContents = false };
-            var feedback = new LinkLabel { Text = "意见反馈：" + FeedbackMail, AutoSize = true, LinkColor = Accent, Margin = new Padding(0, 12, 18, 0) };
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var feedback = new LinkLabel { Text = "意见反馈：" + FeedbackMail, AutoSize = true, LinkColor = Accent, Anchor = AnchorStyles.Left, Margin = Padding.Empty };
             feedback.LinkArea = new LinkArea(5, FeedbackMail.Length);
             feedback.LinkClicked += delegate { OpenUrl("mailto:" + FeedbackMail + "?subject=" + Uri.EscapeDataString("归仓 意见反馈")); };
-            about.Controls.Add(feedback);
+            footer.Controls.Add(feedback, 0, 0);
             var versionText = "版本 " + Updater.Current + " · ";
-            updateLink = new LinkLabel { Text = versionText + "检查更新", AutoSize = true, LinkColor = Accent, Margin = new Padding(0, 12, 0, 0) };
+            updateLink = new LinkLabel { Text = versionText + "检查更新", AutoSize = true, LinkColor = Accent, Anchor = AnchorStyles.Right, Margin = Padding.Empty };
             updateLink.LinkArea = new LinkArea(versionText.Length, 4);
             updateLink.LinkClicked += delegate { if (pendingUpdate != null) OfferUpdate(pendingUpdate); else CheckForUpdate(true); };
-            about.Controls.Add(updateLink);
-            footer.Controls.Add(about, 0, 2);
-            var website = Button("打开官网", false);
-            website.Margin = new Padding(8, 6, 0, 6);
-            website.Click += delegate { OpenUrl(Website); };
-            footer.Controls.Add(website, 1, 2);
+            footer.Controls.Add(updateLink, 1, 0);
             layout.Controls.Add(footer, 0, 4);
 
             var openMenu = new ContextMenuStrip();
@@ -250,8 +255,9 @@ namespace EdgeObsidian
                 else if (!settings.ArchiveInitialized) OpenPlatform(settings.Browser, null);
                 // 书签清单只在内容变化时改写，启动时顺便同步一次。
                 SyncBookmarks(false);
-                // 已绑定 ClawBot 时随归仓启动开始收消息。
+                // 各机器人独立恢复绑定和收消息。
                 if (clawbotBound) StartClawbot();
+                foreach (var bot in appBots) RestoreBot(bot);
             };
             // 安装版每次启动稍等片刻都检查一次更新（不受 24 小时限制）；之后每小时看一次是否已满 24 小时。
             if (Updater.Installed(root))
@@ -267,6 +273,28 @@ namespace EdgeObsidian
                 updateTimer.Start();
             }
             SetupTray(show);
+        }
+
+        private Button BuildSettingsButton()
+        {
+            var button = Button("设置 ▾", false);
+            button.Margin = new Padding(0, 16, 0, 16);
+            button.BackColor = Color.FromArgb(56, 58, 89);
+            button.ForeColor = Color.White;
+            button.FlatAppearance.MouseOverBackColor = Accent;
+            var panel = new ContextMenuStrip {
+                ShowImageMargin = false, Font = new Font(Font.FontFamily, 10F), BackColor = Color.White, ForeColor = Ink,
+                MinimumSize = new Size(154, 0), Padding = new Padding(10, 8, 10, 6), AccessibleName = "归仓设置"
+            };
+            panel.Items.Add("对话记录", null, delegate { ShowChatLog(); });
+            panel.Items.Add("搜索访问", null, delegate { ShowSearchSettings(); });
+            panel.Items.Add(new ToolStripSeparator());
+            panel.Items.Add("打开官网", null, delegate { OpenUrl(Website); });
+            foreach (ToolStripMenuItem item in panel.Items.OfType<ToolStripMenuItem>())
+                item.Padding = new Padding(0, 5, 0, 5);
+            button.Click += delegate { panel.Show(button, new Point(button.Width, button.Height + 4), ToolStripDropDownDirection.BelowLeft); };
+            button.Disposed += delegate { panel.Dispose(); };
+            return button;
         }
 
         private void CheckForUpdate(bool manual)
@@ -378,10 +406,11 @@ namespace EdgeObsidian
                         SetBrowserStatus("无法启动安装程序：" + error.Message, ErrorColor);
                         return;
                     }
-                    // 先结束浏览器启动工具和 ClawBot（它们使用安装目录里的 node.exe），再退出，让安装程序替换文件。
+                    // 先结束浏览器启动工具和机器人进程，再退出，让安装程序替换文件。
                     try { if (browserWorker != null && !browserWorker.HasExited) browserWorker.Kill(); }
                     catch (Exception) { /* 安装程序会再关闭占用文件的程序 */ }
                     StopClawbot();
+                    StopAppBots();
                     exiting = true;
                     Close();
                 });
@@ -435,6 +464,7 @@ namespace EdgeObsidian
             FormClosed += delegate
             {
                 StopClawbot();
+                StopAppBots();
                 tray.Visible = false;
                 tray.Dispose();
                 if (showWait != null) showWait.Unregister(null);
@@ -713,7 +743,7 @@ namespace EdgeObsidian
             catch (Exception) { SetVaultStatus("Windows 未能打开 " + url, ErrorColor); }
         }
 
-        // background：ClawBot 转来链接时在后台打开对应平台的归档页，不切换窗口。
+        // 机器人转来链接时在后台打开对应平台的归档页，不切换窗口。
         private void OpenPlatform(string browser, string platform, bool background = false)
         {
             try

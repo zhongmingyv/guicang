@@ -1,9 +1,9 @@
-// ClawBot 帮电脑上的浏览器登录平台：在屏幕外的浏览器窗口打开登录页，截下二维码交给 ClawBot 发到微信，
+// 在屏幕外的浏览器窗口打开登录页，截下二维码交给发起请求的机器人，
 // 用户扫码确认后检测登录成功。只支持 Chromium 内核浏览器（Edge、Chrome、QQ浏览器），通过调试协议（CDP）操作。
 //
-// 与 clawbot.mjs 通过 state/clawbot/logins 目录交换文件：
-//   <编号>.json            登录请求（clawbot 写）：{ id, plugin, check, method }
-//   <编号>.input.json      用户的选择（clawbot 写）：{ choice: 'wechat' | 'app' | 'cancel' }
+// 与 bot-core.mjs 通过 state/clawbot/logins 目录交换文件：
+//   <编号>.json            登录请求（机器人写）：{ id, plugin, check, method }
+//   <编号>.input.json      用户的选择（机器人写）：{ choice: 'wechat' | 'app' | 'cancel' }
 //   <编号>.out.<序号>.json  进展（这里写）：already / choose / qr / scanned / success / end
 import fs from 'node:fs';
 import path from 'node:path';
@@ -138,7 +138,7 @@ export function locate(rule, clickInPage) {
 
 const OFFSCREEN = { left: -12000, top: 0, width: 1280, height: 900, windowState: 'normal' };
 
-// 写进 ClawBot 的对话记录（state\clawbot\chat.log），方便在归仓的「对话记录」窗口里看到浏览器这边的进度和出错原因。
+// 写进机器人对话记录（state\clawbot\chat.log），方便查看浏览器的进度和出错原因。
 function log(directory, text) {
   const time = new Date().toLocaleString('zh-CN', { hour12: false });
   try { fs.appendFileSync(path.join(directory, '..', 'chat.log'), time + '  [浏览器] ' + text + '\n'); } catch { /* 忽略 */ }
@@ -464,10 +464,9 @@ export class LoginRun {
 
   async run() {
     const { platform, request } = this;
-    if (!platform) return this.out('end', { text: '这个平台还不支持在微信里登录。' });
+    if (!platform) return this.out('end', { text: '这个平台还不支持通过机器人登录。' });
     this.log('开始处理登录请求');
-    // 立即通知 ClawBot 浏览器已接手：open() + alreadyLoggedIn() 可能耗时较长，
-    // 没有这个通知的话 ClawBot 会在 150 秒内没有收到任何 .out 事件就判定"浏览器一直没有接手"而放弃。
+    // 打开页面和检查登录状态可能耗时较长。立即通知机器人，避免触发 150 秒接手超时。
     this.out('started', { name: platform.name });
     await this.open();
     if (await this.alreadyLoggedIn()) return this.out('already', { name: platform.name });
@@ -561,7 +560,7 @@ export function watchLogins({ directory, session }) {
     if (!request?.id) { busy = false; return; }
     const run = new LoginRun(current ?? {}, directory, request);
     try {
-      if (!current?.send) run.out('end', { text: 'Firefox 暂不支持在微信里登录，请在电脑上登录' + (LOGINS[request.plugin]?.name ?? '') + '后再发一次链接。' });
+      if (!current?.send) run.out('end', { text: 'Firefox 暂不支持通过机器人登录，请在电脑上登录' + (LOGINS[request.plugin]?.name ?? '') + '后再发一次链接。' });
       else await run.run();
     } catch (error) {
       if (error.message !== 'cancelled') log(directory, (LOGINS[request.plugin]?.name ?? request.plugin) + '：出错 ' + (error.stack ?? error.message));

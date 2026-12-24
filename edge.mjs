@@ -415,7 +415,7 @@ async function showPlatform(browser, session, key, background = false) {
 
   const plugin = plugins.find(candidate => candidate.key === key);
   const queue = contexts.find(tab => isQueue(tab, plugin));
-  // ClawBot 转来链接时在后台准备归档页：已打开就通知它领取任务，否则在后台标签页打开（打开后会自己领取），不切换窗口、不打开平台首页。
+  // 机器人转来链接时在后台准备归档页，已打开就通知它领取任务，否则在后台标签页打开。
   if (background) {
     if (queue) {
       await command('script.evaluate', { target: { context: queue.context },
@@ -508,7 +508,7 @@ async function launch({ browser, binary, version, platform, background }) {
     watchSession(browser, session).catch(error => report('error', names[browser] + '：' + error.message, browser));
   }
   await showPlatform(browser, session, platform, background === true && Boolean(platform));
-  report('ready', background ? names[browser] + ' 正在后台抓取 ClawBot 转来的链接。' : names[browser] + ' 的收藏扩展已启用。', browser);
+  report('ready', background ? names[browser] + ' 正在后台抓取机器人转来的链接。' : names[browser] + ' 的收藏扩展已启用。', browser);
 }
 
 function enqueue(request) {

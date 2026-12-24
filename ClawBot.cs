@@ -17,37 +17,34 @@ namespace EdgeObsidian
         private Label botStatus;
         private BindDialog bindDialog;
         private ChatLogDialog chatLogDialog;
-        private Button chatLogButton;
         private bool clawbotBound;
 
         private string ClawbotAccount { get { return Path.Combine(root, "state", "clawbot", "account.json"); } }
 
         private TableLayoutPanel BuildBotCard()
         {
-            const int columns = 3;
-            var card = Card(columns, 3, 0);
-            for (int column = 0; column < columns; column++) card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / columns));
-            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            var card = Card(4, 2, 0);
+            card.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105));
+            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
+            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 31));
+            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 31));
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 41));
             card.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var heading = Label("绑定 Bot", 11F, FontStyle.Bold, Ink);
             card.Controls.Add(heading, 0, 0);
-            card.SetColumnSpan(heading, columns);
             clawbotButton = Button("ClawBot", true);
             SetLogo(clawbotButton, "clawbot");
-            clawbotButton.Margin = new Padding(0, 5, 0, 5);
+            clawbotButton.Margin = new Padding(0, 3, 0, 4);
             clawbotButton.Click += delegate { ClawbotClicked(); };
-            card.Controls.Add(clawbotButton, 0, 1);
-            chatLogButton = Button("对话记录", false);
-            chatLogButton.Margin = new Padding(8, 5, 0, 5);
-            chatLogButton.Click += delegate { ShowChatLog(); };
-            card.Controls.Add(chatLogButton, 1, 1);
+            card.Controls.Add(clawbotButton, 1, 0);
+            card.Controls.Add(AddAppBot("feishu", "飞书"), 2, 0);
+            card.Controls.Add(AddAppBot("dingtalk", "钉钉"), 3, 0);
             botStatus = Label("", 9F, FontStyle.Regular, Muted);
-            card.Controls.Add(botStatus, 0, 2);
-            card.SetColumnSpan(botStatus, columns);
+            card.Controls.Add(botStatus, 0, 1);
+            card.SetColumnSpan(botStatus, 4);
             clawbotBound = File.Exists(ClawbotAccount);
             UpdateClawbotButton();
-            SetBotStatus(clawbotBound ? "正在连接 ClawBot…" : "把手机微信里的 ClawBot 绑定到归仓，转发给它的文字、图片、视频、链接和聊天记录会保存到笔记库。", Muted);
+            SetBotStatus(clawbotBound ? "正在连接 ClawBot…" : "绑定后可以私聊机器人保存消息、查笔记或接收登录二维码。三个入口可同时使用。", Muted);
             return card;
         }
 
@@ -70,7 +67,6 @@ namespace EdgeObsidian
                 return;
             }
             var menu = new ContextMenuStrip();
-            menu.Items.Add("对话记录", null, delegate { ShowChatLog(); });
             menu.Items.Add("打开保存目录", null, delegate
             {
                 if (!Directory.Exists(settings.Vault)) { SetBotStatus("请先选择笔记库目录。", ErrorColor); return; }
@@ -97,7 +93,7 @@ namespace EdgeObsidian
             menu.Show(clawbotButton, new Point(0, clawbotButton.Height));
         }
 
-        // 电脑上查看和 ClawBot 的对话：收到的消息、回复、抓全文和登录进度（state\clawbot\chat.log）。
+        // 所有机器人共用一份对话记录，保留原有日志的位置。
         private void ShowChatLog()
         {
             if (chatLogDialog == null || chatLogDialog.IsDisposed)
@@ -151,7 +147,7 @@ namespace EdgeObsidian
                 RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
                 RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
             } };
-            process.OutputDataReceived += (sender, args) => { if (args.Data != null) OnUi(() => ClawbotEvent(args.Data)); };
+            process.OutputDataReceived += (sender, args) => { if (args.Data != null) OnUi(() => BotEvent(args.Data)); };
             process.ErrorDataReceived += (sender, args) =>
             {
                 if (String.IsNullOrWhiteSpace(args.Data) || args.Data.Contains("ExperimentalWarning") || args.Data.Contains("--trace-warnings")) return;
@@ -197,19 +193,20 @@ namespace EdgeObsidian
             catch (Exception) { /* 进程正在退出 */ }
         }
 
-        private void ClawbotEvent(string line)
+        private void BotEvent(string line)
         {
             Dictionary<string, object> data;
             try { data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(line); }
             catch (Exception) { return; }
             if (data == null || !data.ContainsKey("event")) return;
             Func<string, string> text = key => data.ContainsKey(key) && data[key] != null ? Convert.ToString(data[key]) : "";
+            string source = data.ContainsKey("source") ? text("source") : "ClawBot";
             switch (text("event"))
             {
                 case "status":
                     var color = text("level") == "error" ? ErrorColor : text("level") == "success" ? Success : Muted;
                     SetBotStatus(text("text"), color);
-                    if (bindDialog != null) bindDialog.SetStatus(text("text"), color);
+                    if (source == "ClawBot" && bindDialog != null) bindDialog.SetStatus(text("text"), color);
                     break;
                 case "qr":
                     if (bindDialog != null) bindDialog.ShowQr(text("file"));
@@ -230,17 +227,17 @@ namespace EdgeObsidian
                     clawbotBound = false;
                     UpdateClawbotButton();
                     if (text("text").Length > 0) SetBotStatus(text("text"), Muted);
-                    else if (bindDialog == null) SetBotStatus("把手机微信里的 ClawBot 绑定到归仓，转发给它的文字、图片、视频、链接和聊天记录会保存到笔记库。", Muted);
+                    else if (bindDialog == null) SetBotStatus("绑定后可以私聊机器人保存消息、查笔记或接收登录二维码。三个入口可同时使用。", Muted);
                     break;
                 case "saved":
-                    archiveStatus.Text = "ClawBot 已保存：" + text("title");
+                    archiveStatus.Text = source + " 已保存：" + text("title");
                     archiveStatus.ForeColor = Success;
                     break;
                 case "clip":
                     // 链接要抓全文：用当前选择的浏览器在后台打开对应平台的归档页，由它领取任务。
                     if (FindBrowser(settings.Browser) == null)
                     {
-                        SetBotStatus("ClawBot 收到的链接需要浏览器抓全文，但没有找到所选的浏览器，请在「打开平台」里选择一个已安装的浏览器。", ErrorColor);
+                        SetBotStatus(source + " 收到的链接需要浏览器抓全文，但没有找到所选的浏览器，请在「打开平台」里选择一个已安装的浏览器。", ErrorColor);
                         break;
                     }
                     SetBotStatus(text("mode") == "channels" ? "正在检查视频号分享页能否保存视频…" :
@@ -248,13 +245,13 @@ namespace EdgeObsidian
                     OpenPlatform(settings.Browser, text("plugin"), true);
                     break;
                 case "login":
-                    // 在微信里登录平台：确保所选浏览器已在后台运行，浏览器工作进程会领取 state\clawbot\logins 里的登录请求。
+                    // 确保所选浏览器在后台运行，由浏览器工作进程领取登录请求。
                     if (FindBrowser(settings.Browser) == null)
                     {
-                        SetBotStatus("ClawBot 要帮你登录" + text("name") + "，但没有找到所选的浏览器，请在「打开平台」里选择一个已安装的浏览器。", ErrorColor);
+                        SetBotStatus(source + " 要帮你登录" + text("name") + "，但没有找到所选的浏览器，请在「打开平台」里选择一个已安装的浏览器。", ErrorColor);
                         break;
                     }
-                    SetBotStatus("正在浏览器里打开" + text("name") + "的登录页，二维码会发到微信…", Muted);
+                    SetBotStatus("正在浏览器里打开" + text("name") + "的登录页，二维码会发到" + source + "…", Muted);
                     OpenPlatform(settings.Browser, text("plugin"), true);
                     break;
             }
@@ -288,7 +285,7 @@ namespace EdgeObsidian
         internal ChatLogDialog(string file)
         {
             this.file = file;
-            Text = "ClawBot 对话记录";
+            Text = "机器人对话记录";
             StartPosition = FormStartPosition.CenterParent;
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = new Font("Microsoft YaHei UI", 9F);
@@ -323,7 +320,7 @@ namespace EdgeObsidian
             {
                 if (!File.Exists(file))
                 {
-                    if (lastLength != 0) box.Text = "还没有记录。转发给 ClawBot 的消息、回复和登录进度会显示在这里。";
+                    if (lastLength != 0) box.Text = "还没有记录。转发给机器人的消息、回复和登录进度会显示在这里。";
                     lastLength = 0;
                     return;
                 }

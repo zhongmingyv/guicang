@@ -38,7 +38,7 @@ function scalar(value) {
   return value.replace(/\s+#.*$/, '').trim();
 }
 
-function frontmatter(text) {
+export function parseFrontmatter(text) {
   const match = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
   if (!match) return null;
   const props = Object.create(null);
@@ -46,7 +46,7 @@ function frontmatter(text) {
     const entry = /^([a-zA-Z_]+):[ \t]*(.*)$/.exec(line);
     if (entry) props[entry[1]] = scalar(entry[2].trim());
   }
-  return props;
+  return { props, body: text.slice(match[0].length) };
 }
 
 function identify(props, plugins) {
@@ -60,14 +60,14 @@ function identify(props, plugins) {
   return plugin ? { plugin, id: normalizeItemId(plugin, id) } : null;
 }
 
-async function* markdownFiles(directory) {
+export async function* markdownFiles(directory, enter = () => true) {
   let entries;
   try { entries = await files.readdir(directory, { withFileTypes: true }); }
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue;
     const location = path.join(directory, entry.name);
-    if (entry.isDirectory()) yield* markdownFiles(location);
+    if (entry.isDirectory() && enter(location)) yield* markdownFiles(location, enter);
     else if (entry.isFile() && /\.md$/i.test(entry.name)) yield location;
   }
 }
@@ -81,7 +81,7 @@ async function readArchive(root, filename, plugins, archiveRoot) {
   try {
     const buffer = Buffer.alloc(8192);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    const props = frontmatter(buffer.toString('utf8', 0, bytesRead));
+    const props = parseFrontmatter(buffer.toString('utf8', 0, bytesRead))?.props;
     const identity = identify(props, plugins);
     if (!identity) return null;
     const { plugin, id } = identity;

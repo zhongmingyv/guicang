@@ -1,0 +1,313 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { createBot } from '../bot-core.mjs';
+import { startArchive } from '../archive.mjs';
+import { saveNote } from '../bot-notes.mjs';
+import { createSession } from '../bot-worker.mjs';
+import { createTransport as feishu } from '../bot-feishu.mjs';
+import { createTransport as dingtalk } from '../bot-dingtalk.mjs';
+
+const app = { appId: 'app', appSecret: 'fake-secret', pairCode: 'A01234BCDE' };
+function fixture(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'guicang-bots-'));
+  const vault = path.join(base, 'vault');
+  const state = path.join(base, 'state', 'clawbot');
+  fs.mkdirSync(state, { recursive: true });
+  fs.mkdirSync(vault);
+  const protect = (...folders) => fs.writeFileSync(path.join(base, 'state', 'settings.json'), JSON.stringify({
+    Vault: vault, Browser: 'edge', ClawBotSearch: { [vault]: { ProtectedFolders: folders } }
+  }));
+  protect('私密');
+  fs.mkdirSync(path.join(vault, '私密'));
+  fs.writeFileSync(path.join(vault, '私密', '隐藏标题.md'), '藏起来的内容');
+  fs.writeFileSync(path.join(vault, '测试文章.md'), '---\nurl: "https://example.org/link"\n---\n开篇' + '很长'.repeat(600) + '读到末尾');
+  const events = [];
+  const publish = (event, data) => events.push({ event, ...data });
+  const sessions = [];
+  t.after(async () => {
+    for (const bot of sessions) await bot.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  return { base, state, vault, protect, events, publish, sessions };
+}
+const message = (id, text, sender = 'me') => ({ id, botId: 'app', direct: true, sender, items: [{ type: 'text', text }] });
+
+test('配对仅限对应应用的私聊，发送失败可以重试，成功后不能被重新认领', async t => {
+  const f = fixture(t);
+  let receive, reject = true;
+  const calls = [];
+  const transport = {
+    connect(fn) { receive = fn; }, close() {},
+    async sendText(target, text) {
+      calls.push([target.sender, text]);
+      if (reject) throw new Error('private diagnostic');
+    }
+  };
+  const session = createSession({ ...f, channel: 'feishu', config: app, transport });
+  f.sessions.push(session);
+  await session.start();
+  const pair = message('1', '绑定 ' + app.pairCode);
+  await receive({ ...pair, direct: false });
+  await receive({ ...pair, botId: 'other' });
+  await receive({ ...pair, action: true });
+  await receive(message('2', '绑定 0000000000'));
+  await receive(message('3', '查测试文章'));
+  assert.equal(calls.length, 0);
+  await receive(pair);
+  await receive(message('4', '查测试文章'));
+  assert.equal(calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(f.events), /private diagnostic|A01234BCDE|fake-secret|paired/);
+  reject = false;
+  await receive(pair);
+  await receive({ ...pair, sender: 'other' });
+  await receive(message('5', '查测试文章', 'other'));
+  await receive(pair);
+  assert.deepEqual(f.events.filter(x => x.event === 'paired'), [{ event: 'paired', userId: 'me' }]);
+  assert.equal(calls.length, 2);
+  assert.equal(fs.existsSync(path.join(f.state, 'chat.log')), false);
+});
+
+test('飞书私聊保存图文，验证卡片操作来源、一次性选择和保护列表变更', async t => {
+  const f = fixture(t);
+  const callbacks = {}, sent = [], gets = [];
+  let failCard = false;
+  const client = {
+    on(key, fn) { callbacks[key] = fn; }, async connect() {}, async disconnect() {},
+    async send(sender, content) {
+      if (failCard && content.card) throw new Error('no card');
+      sent.push({ sender, ...content });
+      return { messageId: 'sent' + sent.length };
+    },
+    rawClient: { im: { v1: { messageResource: { async get(req) {
+      gets.push(req);
+      return { getReadableStream: () => Readable.from([Buffer.from('image data')]) };
+    } } } } }
+  };
+  const transport = feishu(app, options => {
+    assert.equal(options.transport, 'websocket');
+    assert.equal(options.safety.batch.text.delayMs, 0);
+    return client;
+  });
+  const session = createSession({ ...f, channel: 'feishu', config: app, transport });
+  f.sessions.push(session);
+  await session.start();
+  let seq = 0;
+  const send = (content, extra) => callbacks.message({ senderId: 'ou_me', chatType: 'p2p', chatId: 'oc_dm',
+    messageId: 'om_' + ++seq, content, rawContentType: 'text', ...extra });
+  const bind = '绑定 ' + app.pairCode;
+  await send(bind, { chatType: 'group' });
+  await send(bind, { raw: { sender: { sender_type: 'app' } } });
+  assert.equal(sent.length, 0);
+  await send(bind);
+  const image = { messageId: 'om_photo', rawContentType: 'post', resources: [{ type: 'image', fileKey: 'img_key' }] };
+  await send('图片', { ...image, senderId: 'ou_other' });
+  assert.equal(gets.length, 0);
+  await send('图文笔记', image);
+  await send('图文笔记', image);
+  assert.deepEqual(gets, [{ path: { message_id: 'om_photo', file_key: 'img_key' }, params: { type: 'image' } }]);
+  const saved = f.events.filter(x => x.event === 'saved');
+  assert.equal(saved.length, 1);
+  assert.equal(path.dirname(saved[0].file), path.join(f.vault, '飞书', '收藏'));
+  assert.match(fs.readFileSync(saved[0].file, 'utf8'), /图文笔记/);
+  await send('查隐藏标题');
+  assert.match(sent.at(-1).text, /没有找到/);
+  await send('查+测试文章');
+  function click() {
+    const action = sent.at(-1).card.elements[1].actions[0];
+    return { action, messageId: 'sent' + sent.length, chatId: 'oc_dm', operator: { openId: 'ou_me' } };
+  }
+  const choose = click(), old = sent.length;
+  assert.equal(choose.action.value.command, '1');
+  await callbacks.cardAction({ ...choose, operator: { openId: 'ou_other' } });
+  await callbacks.cardAction({ ...choose, chatId: 'oc_else' });
+  await callbacks.cardAction({ ...choose, messageId: 'else' });
+  assert.equal(sent.length, old);
+  await callbacks.cardAction(choose);
+  await callbacks.cardAction(choose);
+  assert.equal(sent.length, old + 1);
+  assert.match(sent.at(-1).card.elements[0].text.content, /https:\/\/example.org\/link[\s\S]*开篇/);
+  assert.equal(click().action.value.command, '继续');
+  f.protect('私密', '新增');
+  await callbacks.cardAction(click());
+  assert.match(sent.at(-1).text, /搜索范围已更新/);
+  failCard = true;
+  await send('查 测试文章');
+  assert.match(sent.at(-1).text, /1\. 测试文章/);
+  await transport.sendImage({ sender: 'ou_me' }, saved[0].file);
+  assert.ok(Buffer.isBuffer(sent.at(-1).image.source));
+  assert.ok(sent.every(x => x.sender === 'ou_me'));
+  assert.doesNotMatch(fs.readFileSync(path.join(f.state, 'chat.log'), 'utf8'), /测试文章|开篇|A01234BCDE/);
+});
+
+test('钉钉 Stream 恢复绑定，拒绝群聊、跨组织及其他账号，数字续读、附件下载和原图单发', async t => {
+  const f = fixture(t);
+  const sent = [], ack = [], uploads = [], downloads = [];
+  let callback, pending, seq = 0;
+  class Client {
+    registerCallbackListener(topic, fn) { callback = fn; }
+    socketCallBackResponse(id) { ack.push(id); }
+    async connect() { this.connected = true; }
+    disconnect() {}
+  }
+  const request = async (url, options) => {
+    if (url.endsWith('/oauth2/accessToken')) return Response.json({ accessToken: 'mock', expireIn: 7200 });
+    if (url.startsWith('https://oapi.dingtalk.com/media/upload?')) {
+      uploads.push(options.body.get('media'));
+      return Response.json({ media_id: '@sample', errcode: 0 });
+    }
+    if (url === 'https://example.org/download') return new Response('document');
+    assert.equal(options.headers['x-acs-dingtalk-access-token'], 'mock');
+    const data = JSON.parse(options.body);
+    if (url.endsWith('/robot/messageFiles/download')) {
+      downloads.push(data);
+      return Response.json({ downloadUrl: 'https://example.org/download' });
+    }
+    assert.equal(url, 'https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend');
+    sent.push({ ...data, params: JSON.parse(data.msgParam) });
+    return Response.json({ processQueryKey: 'sent' });
+  };
+  const config = { ...app, robotCode: 'robot', userId: 'me' };
+  const transport = dingtalk(config, Client, request);
+  const connect = transport.connect;
+  transport.connect = (receive, status) => connect(msg => pending = receive(msg), status);
+  const session = createSession({ ...f, config, channel: 'dingtalk', transport });
+  f.sessions.push(session);
+  await session.start();
+  assert.equal(f.events.at(-1).level, 'success');
+  async function send(content, extra) {
+    const id = String(++seq);
+    pending = null;
+    callback({ headers: { messageId: id }, data: JSON.stringify({
+      msgId: 'msg:/' + id, robotCode: 'robot', conversationType: '1', senderStaffId: 'me', chatbotCorpId: 'corp',
+      senderCorpId: 'corp', msgtype: 'text', text: { content }, sessionWebhook: 'secret-url', ...extra
+    }) });
+    await pending;
+  }
+  for (const extra of [{ robotCode: 'other' }, { conversationType: '2' }, { senderCorpId: 'else' }, { senderStaffId: 'other' }])
+    await send('查测试文章', extra);
+  assert.equal(sent.length, 0);
+  await send('查 测试文章');
+  assert.match(sent.at(-1).params.content, /1\. 测试文章/);
+  await send('1');
+  assert.match(sent.at(-1).params.content, /开篇[\s\S]*继续/);
+  await send('继续');
+  assert.match(sent.at(-1).params.content, /读到末尾/);
+  await send('', { msgtype: 'file', content: { downloadCode: 'code', fileName: '文档.txt' } });
+  assert.deepEqual(downloads, [{ robotCode: 'robot', downloadCode: 'code' }]);
+  const saved = f.events.find(x => x.event === 'saved');
+  assert.equal(path.dirname(saved.file), path.join(f.vault, '钉钉', '收藏'));
+  const dir = path.join(f.vault, '钉钉', '附件');
+  const doc = fs.readdirSync(dir, { recursive: true }).find(x => x.endsWith('.txt'));
+  assert.equal(fs.readFileSync(path.join(dir, doc), 'utf8'), 'document');
+  await transport.sendImage({ sender: 'me' }, saved.file);
+  assert.equal(uploads[0].name, '归仓登录.png');
+  assert.equal(sent.at(-1).msgKey, 'sampleFile');
+  assert.equal(sent.at(-1).params.mediaId, '@sample');
+  assert.ok(sent.every(x => x.robotCode === 'robot' && x.userIds.join() === 'me'));
+  assert.equal(ack.length, seq);
+  assert.doesNotMatch(JSON.stringify(sent), /secret-url/);
+});
+
+test('同名用户同时登录，二维码和抓取回执只回原平台、原绑定', async t => {
+  const f = fixture(t);
+  const out = [];
+  function create(channel, botId = 'app') {
+    const bot = createBot({ ...f, channel, userId: 'me', botId,
+      sendImage: (target, file) => out.push([channel, botId, target.sender, file]),
+      sendText: (target, text) => out.push([channel, botId, target.sender, text]) });
+    f.sessions.push(bot);
+    return bot;
+  }
+  const a = create('feishu'), b = create('dingtalk'), c = create('feishu', 'replacement');
+  const dir = path.join(f.state, 'logins');
+  await a.handle(message('feishu-1', '登录B站'));
+  await b.handle(message('dingtalk-1', '登录知乎'));
+  const logins = fs.readdirSync(dir).map(name => JSON.parse(fs.readFileSync(path.join(dir, name))));
+  assert.equal(logins.length, 2);
+  const { id } = logins.find(x => x.plugin === 'bilibili');
+  const write = (n, data) => fs.writeFileSync(path.join(dir, id + '.out.' + n + '.json'), JSON.stringify(data));
+  write(1, { type: 'choose', methods: [{ key: 'wechat' }] });
+  await b.check();
+  await a.check();
+  assert.match(out.at(-1)[3], /微信扫码/);
+  await a.handle(message('feishu-2', '1'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, id + '.input.json'))), { choice: 'wechat' });
+  write(2, { type: 'qr', method: 'wechat', file: 'qr.png' });
+  out.length = 0;
+  await b.check();
+  await c.check();
+  assert.equal(out.length, 0);
+  await a.check();
+  assert.deepEqual(out.at(-1), ['feishu', 'app', 'me', 'qr.png']);
+  await a.handle(message('feishu-3', '0'));
+  await a.handle(message('feishu-4', 'https://www.zhihu.com/question/123/answer/456'));
+  const clips = path.join(f.state, 'clips');
+  const task = JSON.parse(fs.readFileSync(path.join(clips, 'feishu-4.json')));
+  assert.equal(task.channel, 'feishu');
+  assert.equal(task.plugin, 'zhihu');
+  assert.ok(task.bindingId);
+  const receipt = path.join(clips, 'feishu-4.result.json');
+  fs.writeFileSync(receipt, JSON.stringify({ ok: true, toUser: 'me', task, title: '网页' }));
+  out.length = 0;
+  await b.check();
+  await c.check();
+  assert.equal(out.length, 0);
+  assert.ok(fs.existsSync(receipt));
+  await a.check();
+  assert.deepEqual(out, [['feishu', 'app', 'me', '📄 全文已补进笔记：网页']]);
+  assert.equal(fs.existsSync(receipt), false);
+});
+
+test('飞书和钉钉转发相同链接，浏览器逆序写回原目录和来源，再由各自的机器人回复', async t => {
+  const f = fixture(t);
+  const plugin = { id: 'f'.repeat(32), key: 'wechat', name: '微信' };
+  const server = await startArchive({ plugins: [plugin], settingsFile: path.join(f.base, 'state', 'settings.json'), port: 0 });
+  f.sessions.push(server);
+  async function post(route, data) {
+    const response = await fetch('http://127.0.0.1:' + server.port + route, { method: 'POST',
+      headers: { origin: 'chrome-extension://' + plugin.id, 'content-type': 'application/json' }, body: JSON.stringify(data) });
+    const answer = await response.json();
+    assert.equal(response.status, 200, answer.error);
+    return answer;
+  }
+  const replies = [];
+  const channels = { feishu: '飞书', dingtalk: '钉钉' };
+  for (const channel of Object.keys(channels)) {
+    const bot = createBot({ ...f, channel, botId: 'app', userId: 'me',
+      sendText: (target, text) => replies.push([channel, text]) });
+    f.sessions.push(bot);
+    await bot.handle(message(channel + '-1234', 'https://mp.weixin.qq.com/s/sample'));
+  }
+  const next = async () => (await post('/clip/next', { browser: 'edge' })).task;
+  const tasks = [await next(), await next()];
+  replies.length = 0;
+  for (const task of tasks.reverse()) {
+    assert.ok(task);
+    const { token } = await post('/clip/start', { token: task.token, id: task.noteId, source: task.url, title: '同名文章' });
+    await post('/archive/' + token + '/finish', { body: '原文属于 ' + task.token });
+  }
+  for (const bot of f.sessions) if (bot !== server) await bot.check();
+  for (const [key, source] of Object.entries(channels)) {
+    const file = path.join(f.vault, source, '收藏', '同名文章 - ' + key + '-1234.md');
+    const body = fs.readFileSync(file, 'utf8');
+    assert.ok(body.includes('source_plugin: "' + source + '"'));
+    assert.ok(body.includes('原文属于 ' + key + '-1234'));
+    assert.ok(body.includes('## ' + source + ' 收到的消息'));
+    assert.deepEqual(replies.filter(([channel]) => channel === key), [[key, '📄 全文已补进笔记：同名文章']]);
+  }
+});
+
+test('普通笔记里提及的网址不自动打开，单发 HTTPS 网址和链接卡片可以抓取', async t => {
+  const { vault } = fixture(t);
+  for (const key of ['feishu', 'dingtalk']) {
+    const save = (id, text) => saveNote(message(key + id, text), vault, key);
+    assert.ok(!(await save(1, '随手记 https://example.org/memo')).clip);
+    assert.ok(!(await save(2, 'https://127.0.0.1/page')).clip);
+    assert.equal((await save(3, 'https://example.org/post')).clip.mode, 'article');
+    assert.equal((await save(4, '[链接] 网页\nhttps://example.org/post')).clip.mode, 'article');
+  }
+});

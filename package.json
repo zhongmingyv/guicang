@@ -2,8 +2,10 @@
   "name": "guicang",
   "private": true,
   "type": "module",
-  "description": "归仓运行时依赖：ClawBot 绑定二维码和微信语音解码",
+  "description": "归仓的微信 ClawBot、飞书和钉钉机器人运行时依赖",
   "dependencies": {
+    "@larksuiteoapi/node-sdk": "1.78.0",
+    "dingtalk-stream": "2.1.6-beta.1",
     "qrcode": "1.5.4",
     "silk-wasm": "3.7.1"
   }
