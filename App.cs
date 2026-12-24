@@ -210,6 +210,9 @@ namespace EdgeObsidian
                 var key = Platforms[index][0];
                 var platform = Button(Platforms[index][1], true);
                 SetLogo(platform, key);
+                // 同列图标与文字分别对齐，名称长短不影响图标位置。
+                platform.ImageAlign = platform.TextAlign = ContentAlignment.MiddleLeft;
+                platform.Padding = new Padding(14, 0, 0, 0);
                 platform.Margin = new Padding(index % columns == 0 ? 0 : 6, 5, 0, 5);
                 if (key == "bookmarks")
                 {
@@ -541,7 +544,7 @@ namespace EdgeObsidian
             return new Label { Text = text, Font = new Font("Microsoft YaHei UI", size, style), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = color, AutoEllipsis = true, Margin = Padding.Empty };
         }
 
-        // 平台 logo 编译时嵌入为资源 logo-<键>.png（128px 圆角方块），按屏幕 DPI 预先缩成按钮上的大小，
+        // 平台和机器人 logo 编译时嵌入为资源 logo-<键>.png，按屏幕 DPI 预先缩成按钮上的大小，
         // 每个按钮一样大；绘制时不再缩放，保持清晰。
         private static void SetLogo(Button button, string key)
         {

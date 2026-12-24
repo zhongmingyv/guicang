@@ -71,6 +71,7 @@ namespace EdgeObsidian
         {
             var bot = new AppBot { Key = key, Name = name, File = Path.Combine(root, "state", "bots", key + ".dat"),
                 Button = Button(name, true) };
+            SetLogo(bot.Button, key);
             bot.Button.Margin = new Padding(8, 3, 0, 4);
             if (File.Exists(bot.File)) bot.ShowState("已绑定");
             bot.Button.Click += delegate
