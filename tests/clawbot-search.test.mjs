@@ -304,7 +304,7 @@ test('后台程序用当前消息的上下文回复，查询不落盘，登录�
   fs.writeFileSync(path.join(root, 'state', 'settings.json'), JSON.stringify({
     Vault: vault, ClawBotSearch: { [vault]: { ProtectedFolders: ['个人'] } }
   }));
-  const texts = ['查+模拟密语', '1', '继续', '0', '普通备忘', '登录B站', '查 模拟密语', '0'];
+  const texts = ['查+模拟密语', '1', '继续', '0', '普通备忘', '登录B站', '查 模拟密语', '0', '存 查收快递'];
   const msgs = texts.map((text, i) => {
     const msg = message(text, { context_token: 'context-' + i });
     msg.item_list[0].msg_id = String(900000 + i);
@@ -346,10 +346,14 @@ test('后台程序用当前消息的上下文回复，查询不落盘，登录�
   assert.match(answers[1], /正文开头[\s\S]+继续/);
   assert.match(answers[2], /尾段/);
   assert.match(answers[3], /退出查询/);
-  assert.match(answers[4], /已保存/);
+  assert.match(answers[4], /未保存.*存 文字/);
   assert.match(answers[5], /登录页/);
   assert.match(answers[6], /请先完成登录/);
   assert.match(answers[7], /取消登录/);
-  assert.equal(fs.readdirSync(path.join(vault, 'ClawBot', '收藏')).length, 1);
+  assert.match(answers[8], /已保存[\s\S]*ClawBot\/账号-/);
+  const directory = fs.readdirSync(path.join(vault, 'ClawBot')).find(name => name.startsWith('账号-'));
+  const notes = fs.readdirSync(path.join(vault, 'ClawBot', directory));
+  assert.deepEqual(notes, ['查收快递 - 900008.md']);
+  assert.equal(fs.existsSync(path.join(vault, 'ClawBot', '收藏')), false);
   assert.doesNotMatch(fs.readFileSync(path.join(state, 'chat.log'), 'utf8'), /模拟密语|正文开头|example\.org|尾段/);
 });

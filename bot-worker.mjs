@@ -28,7 +28,7 @@ export function createSession({ channel, config, transport, publish, base }) {
       busy = true;
       try {
         // 先验证私聊发送权限，成功后再允许该用户查询和归档。
-        await transport.sendText(message, '归仓已验证私聊身份。转发消息即可归档，发送「查 关键词」查笔记。');
+        await transport.sendText(message, '归仓已验证私聊身份。链接和附件直接发，纯文字请发「存 文字」，查笔记请发「查 关键词」。');
         if (closed) return;
         userId = sender;
         activate();

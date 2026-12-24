@@ -211,7 +211,7 @@ function folder(parent, name) {
 }
 
 // message.items 为文字或带 load() 的媒体条目，id 已由接收端转换为安全的本地编号。
-export async function saveNote(message, vault, channel) {
+export async function saveNote(message, vault, channel, bindingId) {
   const source = BOT_FOLDERS[channel];
   const { id, items } = message;
   if (!source || !/^[\w-]{1,72}$/.test(id)) throw new Error('消息编号或来源无效');
@@ -221,10 +221,12 @@ export async function saveNote(message, vault, channel) {
   if (!usable.length) {
     const label = items.map(item => item.text).filter(Boolean).join('、') || '这条消息';
     return { reply: '⚠️ 只收到了「' + label + '」，没有链接或内容，所以没有保存。' +
-      (channel === 'clawbot' ? '\n请在微信里长按它 → 多选 → 合并转发，再发给我。' : '请单独发送文字、网址、图片或文件。') };
+      (channel === 'clawbot' ? '\n请在微信里长按它 → 多选 → 合并转发，再发给我。' : '链接和附件直接发，纯文字请发「存 文字」。') };
   }
+  // 「存」使用绑定身份的短编号，不把用户 ID、昵称或消息内容用作目录名。
+  if (bindingId !== undefined && !/^[a-f0-9]{24}$/.test(bindingId)) throw new Error('绑定编号无效');
   const directory = folder(vault, source);
-  const notes = folder(directory, '收藏');
+  const notes = folder(directory, bindingId ? '账号-' + bindingId.slice(0, 12) : '收藏');
   const attachments = folder(directory, '附件');
   const entries = [];
   const savedFiles = [];
@@ -292,7 +294,8 @@ export async function saveNote(message, vault, channel) {
     try {
       if (item.type === 'text') {
         const text = item.text ?? '';
-        const shared = parseShared(text);
+        // 明确要求记下的文字按原文写入，文中提到的网址不触发补抓全文。
+        const shared = bindingId ? { body: text } : parseShared(text);
         if (shared.url && (shared.kind || shared.title)) {
           note.title ||= shared.title || shared.url;
           note.source ||= shared.url;

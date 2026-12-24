@@ -41,7 +41,7 @@ async function readNote(file, scope) {
   const id = props.source_id || props.xiaohongshu_id;
   const plugin = props.source_plugin || (props.xiaohongshu_id && '小红书');
   const parts = path.relative(scope.vault, file).split(path.sep);
-  const archived = id && plugin === parts[0] && parts[1] === '收藏';
+  const archived = id && plugin === parts[0] && (parts[1] === '收藏' || /^账号-[0-9a-f]{12}$/.test(parts[1]));
   const heading = /^#\s+([^\r\n]+)/.exec(body.trim());
   const title = props.title || heading?.[1].trim() || path.parse(file).name;
   const url = [props.source, props.source_url, props.url].find(value => /^https?:\/\/[^\s<>]+$/i.test(value)) || '';

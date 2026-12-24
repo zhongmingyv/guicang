@@ -136,7 +136,7 @@ async function bind() {
 }
 
 function connectedText() {
-  return 'ClawBot 已连接。微信转发的内容会保存到「' + FOLDER + '」。发送「查 关键词」可查笔记。';
+  return 'ClawBot 已连接。链接和附件直接发，纯文字请发「存 文字」，查笔记请发「查 关键词」。';
 }
 
 // ---------- 收消息 ----------

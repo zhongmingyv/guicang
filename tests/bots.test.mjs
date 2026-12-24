@@ -36,6 +36,130 @@ function fixture(t) {
 }
 const message = (id, text, sender = 'me') => ({ id, botId: 'app', direct: true, sender, items: [{ type: 'text', text }] });
 
+function boundBot(f, channel, userId = 'me') {
+  const replies = [];
+  const bot = createBot({ ...f, channel, userId, botId: 'app', sendText: (to, text) => {
+    assert.equal(to.sender, userId);
+    replies.push(text);
+  } });
+  f.sessions.push(bot);
+  return { replies, send: (id, text, extra) => bot.handle({ ...message(id, text, userId), ...extra }) };
+}
+
+test('三个入口都能存多行正文，去掉指令，查找和保护规则照常生效', async t => {
+  const f = fixture(t);
+  for (const [channel, folder] of [['clawbot', 'ClawBot'], ['feishu', '飞书'], ['dingtalk', '钉钉']]) {
+    const { send, replies } = boundBot(f, channel);
+    const title = '查明天的安排' + folder;
+    const content = title + '\n第二行原文';
+    await send('one', '存 ' + content);
+    await send('one', '存 ' + content);
+    assert.equal(replies.length, 1);
+    const saved = f.events.at(-1);
+    assert.equal(saved.event, 'saved');
+    const [source, account, file] = path.relative(f.vault, saved.file).split(path.sep);
+    assert.equal(source, folder);
+    assert.match(account, /^账号-[0-9a-f]{12}$/);
+    assert.equal(file, title + ' - one.md');
+    assert.ok(replies[0].includes(folder + '/' + account));
+    const body = fs.readFileSync(saved.file, 'utf8');
+    assert.ok(body.includes(content));
+    assert.doesNotMatch(body, /存 查/);
+    await send('two', '存　' + title);
+    assert.equal(fs.readdirSync(path.dirname(saved.file)).length, 2);
+    await send('q', '查 ' + title);
+    assert.match(replies.at(-1), /找到 2 篇/);
+    await send('choose', '1');
+    assert.doesNotMatch(replies.at(-1), /收到时间/);
+    f.protect(folder + '/' + account);
+    await send('protected', '查 ' + title);
+    assert.match(replies.at(-1), /没有找到/);
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(f.state, 'chat.log'), 'utf8'), /查明天的安排|第二行原文/);
+});
+
+test('纯文字必须同条发「存 空格 正文」，单独发存、引用、加号或冒号都不保存也不等下一条', async t => {
+  const f = fixture(t);
+  for (const channel of ['clawbot', 'feishu', 'dingtalk']) {
+    const { send, replies } = boundBot(f, channel);
+    for (const extra of [{ direct: false }, { sender: 'other' }, { botId: 'other' }, { action: true }]) {
+      await send('ignore', '存 不能写入', extra);
+    }
+    assert.equal(replies.length, 0);
+    const ignored = ['存', '普通备忘', '存   ', '存+内容', '存＋内容', '存：内容', '存:内容', '存款记录', '存\n正文', '存\t正文'];
+    for (const [i, text] of ignored.entries()) await send('ignored' + i, text);
+    await send('quote', '', { items: [{ type: 'text', text: '存', quote: '引用原文' }] });
+    assert.doesNotMatch(replies.join('\n'), /下一条|已保存|等待/);
+    await send('start', '存');
+    await send('query', '查 测试文章');
+    assert.match(replies.at(-1), /找到 1 篇/);
+    await send('again', '存');
+    await send('read', '1');
+    assert.match(replies.at(-1), /开篇/);
+  }
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(fs.readdirSync(f.vault).sort(), ['测试文章.md', '私密'].sort());
+  assert.doesNotMatch(fs.readFileSync(path.join(f.state, 'chat.log'), 'utf8'), /普通备忘|引用原文|存款记录/);
+});
+
+test('无法识别的条目不会让普通文字误存，带分享链接的消息仍可直接归档', async t => {
+  const f = fixture(t);
+  const { send, replies } = boundBot(f, 'clawbot');
+  const placeholder = { type: 'unsupported', text: '未识别的内容' };
+  await send('empty', '', { items: [placeholder] });
+  assert.match(replies.at(-1), /没有链接或内容/);
+  await send('plain', '', { items: [{ type: 'text', text: '不要保存的文字' }, placeholder] });
+  assert.match(replies.at(-1), /未保存/);
+  assert.deepEqual(f.events, []);
+  await send('card', '', { items: [placeholder, { type: 'text', text: '[链接] 原文\nhttps://example.org/news' }] });
+  const [saved] = f.events;
+  assert.equal(path.dirname(saved.file), path.join(f.vault, 'ClawBot', '收藏'));
+  assert.ok(fs.readFileSync(saved.file, 'utf8').includes('https://example.org/news'));
+  assert.doesNotMatch(fs.readFileSync(path.join(f.state, 'chat.log'), 'utf8'), /不要保存的文字/);
+});
+
+test('图片、视频、文件和语音直接归档，不依赖存命令或前一条消息', async t => {
+  const f = fixture(t);
+  for (const [channel, folder] of [['clawbot', 'ClawBot'], ['feishu', '飞书'], ['dingtalk', '钉钉']]) {
+    const { send } = boundBot(f, channel);
+    for (const type of ['image', 'video', 'file', 'voice']) {
+      if (type === 'video') await send('only', '存');
+      await send(type, '', { items: [{ type, name: '附件.txt', extension: '.amr', load: () => Buffer.from(type) }] });
+      const file = f.events.at(-1).file;
+      assert.equal(path.dirname(file), path.join(f.vault, folder, '收藏'));
+      const link = /\]\((\.\.\/附件\/[^)]+)\)/.exec(fs.readFileSync(file, 'utf8'))[1];
+      assert.equal(fs.readFileSync(path.resolve(path.dirname(file), link), 'utf8'), type);
+    }
+  }
+});
+
+test('存命令只取空格后的正文，忽略引用，不对正文里的链接另行补抓', async t => {
+  const f = fixture(t);
+  const { send } = boundBot(f, 'clawbot');
+  const text = '存   查收资料\n参考 https://mp.weixin.qq.com/s/sample';
+  await send('text', '', { items: [{ type: 'text', text, quote: '引用原文' }] });
+  assert.deepEqual(f.events.map(e => e.event), ['saved']);
+  const body = fs.readFileSync(f.events[0].file, 'utf8');
+  assert.match(body, /查收资料\n参考 <https:\/\/mp.weixin.qq.com\/s\/sample>/);
+  assert.doesNotMatch(body, /引用原文|存   查收/);
+});
+
+test('同平台换绑后相同消息号分开保存，重连仍使用相同账号目录', async t => {
+  const f = fixture(t);
+  const owner = 'ou_abc123';
+  await boundBot(f, 'feishu', owner).send('repeat', '存 会议记录');
+  await boundBot(f, 'feishu', 'other').send('repeat', '存 会议记录');
+  const again = boundBot(f, 'feishu', owner);
+  await again.send('repeat', '存 会议记录');
+  await again.send('another', '存 登录时的注意事项');
+  const files = f.events.filter(e => e.event === 'saved').map(e => e.file);
+  assert.equal(files.length, 3);
+  assert.notEqual(path.dirname(files[0]), path.dirname(files[1]));
+  assert.equal(path.dirname(files[0]), path.dirname(files[2]));
+  assert.ok(files.every(file => !file.includes(owner) && fs.existsSync(file)));
+  assert.equal(f.events.at(-1).title, '登录时的注意事项');
+});
+
 test('配对仅限对应应用的私聊，发送失败可以重试，成功后不能被重新认领', async t => {
   const f = fixture(t);
   let receive, reject = true;
@@ -113,6 +237,9 @@ test('飞书私聊保存图文，验证卡片操作来源、一次性选择和�
   assert.equal(saved.length, 1);
   assert.equal(path.dirname(saved[0].file), path.join(f.vault, '飞书', '收藏'));
   assert.match(fs.readFileSync(saved[0].file, 'utf8'), /图文笔记/);
+  await send('存 飞书随手记');
+  assert.equal(f.events.at(-1).title, '飞书随手记');
+  assert.match(path.relative(f.vault, f.events.at(-1).file), /^飞书[\\/]账号-[0-9a-f]{12}[\\/]/);
   await send('查隐藏标题');
   assert.match(sent.at(-1).text, /没有找到/);
   await send('查+测试文章');
@@ -203,6 +330,9 @@ test('钉钉 Stream 恢复绑定，拒绝群聊、跨组织及其他账号，数
   const dir = path.join(f.vault, '钉钉', '附件');
   const doc = fs.readdirSync(dir, { recursive: true }).find(x => x.endsWith('.txt'));
   assert.equal(fs.readFileSync(path.join(dir, doc), 'utf8'), 'document');
+  await send('存 钉钉随手记');
+  assert.equal(f.events.at(-1).title, '钉钉随手记');
+  assert.match(path.relative(f.vault, f.events.at(-1).file), /^钉钉[\\/]账号-[0-9a-f]{12}[\\/]/);
   await transport.sendImage({ sender: 'me' }, saved.file);
   assert.equal(uploads[0].name, '归仓登录.png');
   assert.equal(sent.at(-1).msgKey, 'sampleFile');
@@ -262,7 +392,7 @@ test('同名用户同时登录，二维码和抓取回执只回原平台、原�
   assert.equal(fs.existsSync(receipt), false);
 });
 
-test('飞书和钉钉转发相同链接，浏览器逆序写回原目录和来源，再由各自的机器人回复', async t => {
+test('三个入口直接发送相同链接，浏览器逆序写回原收藏目录，再由各自的机器人回复', async t => {
   const f = fixture(t);
   const plugin = { id: 'f'.repeat(32), key: 'wechat', name: '微信' };
   const server = await startArchive({ plugins: [plugin], settingsFile: path.join(f.base, 'state', 'settings.json'), port: 0 });
@@ -275,7 +405,7 @@ test('飞书和钉钉转发相同链接，浏览器逆序写回原目录和来�
     return answer;
   }
   const replies = [];
-  const channels = { feishu: '飞书', dingtalk: '钉钉' };
+  const channels = { feishu: '飞书', dingtalk: '钉钉', clawbot: 'ClawBot' };
   for (const channel of Object.keys(channels)) {
     const bot = createBot({ ...f, channel, botId: 'app', userId: 'me',
       sendText: (target, text) => replies.push([channel, text]) });
@@ -283,7 +413,8 @@ test('飞书和钉钉转发相同链接，浏览器逆序写回原目录和来�
     await bot.handle(message(channel + '-1234', 'https://mp.weixin.qq.com/s/sample'));
   }
   const next = async () => (await post('/clip/next', { browser: 'edge' })).task;
-  const tasks = [await next(), await next()];
+  const tasks = [];
+  for (const _ of Object.keys(channels)) tasks.push(await next());
   replies.length = 0;
   for (const task of tasks.reverse()) {
     assert.ok(task);

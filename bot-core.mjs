@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LOGINS } from './login.mjs';
 import { createSearch, commandText } from './bot-search.mjs';
-import { BOT_FOLDERS, saveNote } from './bot-notes.mjs';
+import { BOT_FOLDERS, parseShared, saveNote } from './bot-notes.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
@@ -57,10 +57,10 @@ export function createBot({ channel, userId, botId, sendText, sendImage, publish
     if (closed || !text || target.sender !== userId) return false;
     try {
       await sendText(target, text, actions);
-      log('回复', privateReply ? '［查询结果］' : text);
+      log('回复', privateReply ? '［' + privateReply + '］' : text);
       return true;
     } catch (error) {
-      log('回复失败', privateReply ? '查询结果发送失败' : error.message);
+      log('回复失败', privateReply ? privateReply + '发送失败' : error.message);
       status(folder + ' 发送失败，请检查网络和应用权限。', 'error');
       return false;
     }
@@ -75,7 +75,9 @@ export function createBot({ channel, userId, botId, sendText, sendImage, publish
   async function receive(message) {
     if (closed || !message?.direct || message.sender !== userId || message.botId !== botId) return;
     const id = message.id;
-    if (!id || readSeen().includes(id)) return;
+    if (!id) return;
+    const seen = readSeen();
+    if (seen.includes(id) || seen.includes(bindingId + ':' + id)) return;
     const loginAnswer = loginCommand(message);
     if (loginAnswer !== null) {
       markSeen(id);
@@ -87,15 +89,34 @@ export function createBot({ channel, userId, botId, sendText, sendImage, publish
     if (result !== null) {
       markSeen(id);
       log('收到', '［查询笔记］');
-      if (await reply(message, result.text, { privateReply: true, actions: result.actions })) result.delivered?.();
+      if (await reply(message, result.text, { privateReply: '查询结果', actions: result.actions })) result.delivered?.();
       return;
     }
     if (message.action) return; // 过期卡片不得作为普通笔记保存
-    log('收到', message.items.map(item => item.type === 'text' ? item.text : '［' + (item.name || item.type) + '］').join(' ').slice(0, 500));
+    // 链接和附件直接归档。纯文字只保存同一条消息中「存 」后面的正文。
+    const usable = message.items.filter(item => item.type !== 'unsupported');
+    if (usable.length && usable.every(item => item.type === 'text')) {
+      const text = usable.map(item => item.text).join('').trim();
+      if (/^存[ \u3000]/.test(text)) {
+        const content = text.slice(1).trim();
+        return archiveMessage({ ...message, items: [{ type: 'text', text: content }] }, true);
+      }
+      if (!parseShared(text).url) {
+        markSeen(id);
+        return reply(message, '纯文字未保存。请在同一条消息里发「存 文字」，例如「存 明天十点开会」。');
+      }
+    }
+    return archiveMessage(message, false);
+  }
+
+  async function archiveMessage(message, explicit) {
+    log('收到', explicit ? '［保存笔记］' :
+      message.items.map(item => item.type === 'text' ? item.text : '［' + (item.name || item.type) + '］').join(' ').slice(0, 500));
     let answer;
     try {
-      const saved = await saveNote(message, readVault(), channel);
+      const saved = await saveNote(message, readVault(), channel, explicit ? bindingId : undefined);
       answer = saved.reply;
+      if (explicit && saved.file) answer += '\n保存位置：' + folder + '/' + path.basename(path.dirname(saved.file));
       const notified = new Set();
       for (const item of saved.entries ?? [saved]) {
         if (item.title) emit('saved', { title: item.title, file: item.file });
@@ -113,9 +134,9 @@ export function createBot({ channel, userId, botId, sendText, sendImage, publish
       answer = '⚠️ 没有保存：' + error.message;
       status(folder + ' 收到的内容没有保存：' + error.message, 'error');
     }
-    markSeen(id);
+    markSeen(message.id);
 
-    return reply(message, answer);
+    return reply(message, answer, { privateReply: explicit ? '保存结果' : undefined });
   }
 
   async function check() {
@@ -140,7 +161,8 @@ export function createBot({ channel, userId, botId, sendText, sendImage, publish
 
   function markSeen(id) {
     const seen = readSeen().filter(value => value !== id);
-    seen.push(id);
+    // 旧记录只有消息编号，新记录按绑定区分，换账号后编号相同也能正常接收。
+    seen.push(bindingId + ':' + id);
     fs.writeFileSync(seenFile, JSON.stringify(seen.slice(-2000)));
   }
 
