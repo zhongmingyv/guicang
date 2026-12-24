@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-export const BOT_FOLDERS = Object.freeze({ clawbot: 'ClawBot', feishu: '飞书', dingtalk: '钉钉' });
+export const BOT_FOLDERS = Object.freeze({ clawbot: 'ClawBot', feishu: '飞书', dingtalk: '钉钉', qqbot: 'QQ', wecom: '企业微信' });
 
 function sniff(bytes) {
   const hex = bytes.subarray(0, 12).toString('hex');
@@ -210,6 +210,12 @@ function folder(parent, name) {
   return directory;
 }
 
+// 中断时只会留下临时文件。下次处理同一消息时可继续写，不让读者看到半份文件。
+function writeComplete(file, data) {
+  fs.writeFileSync(file + '.part', data, { flush: true });
+  fs.renameSync(file + '.part', file);
+}
+
 // message.items 为文字或带 load() 的媒体条目，id 已由接收端转换为安全的本地编号。
 export async function saveNote(message, vault, channel, bindingId) {
   const source = BOT_FOLDERS[channel];
@@ -230,11 +236,19 @@ export async function saveNote(message, vault, channel, bindingId) {
   const attachments = folder(directory, '附件');
   const entries = [];
   const savedFiles = [];
+  const usedFiles = new Set();
   const saveFile = (name, bytes, attachmentDir = id) => {
     const target = folder(attachments, attachmentDir);
     let file = safeName(name, '附件');
-    for (let index = 2; fs.existsSync(path.join(target, file)); index++) file = file.replace(/(\.[^.]+)?$/, '-' + index + '$1');
-    fs.writeFileSync(path.join(target, file), bytes);
+    for (let index = 2; fs.existsSync(path.join(target, file)); index++) {
+      const existing = path.join(target, file);
+      // 同一消息可能在附件写入后、笔记完成前被中断。已完整写入的同名附件可复用。
+      if (!usedFiles.has(existing) && fs.lstatSync(existing).isFile() && fs.readFileSync(existing).equals(bytes)) break;
+      file = file.replace(/(\.[^.]+)?$/, '-' + index + '$1');
+    }
+    const destination = path.join(target, file);
+    if (!fs.existsSync(destination)) writeComplete(destination, bytes);
+    usedFiles.add(destination);
     savedFiles.push(file);
     return attachmentDir + '/' + file;
   };
@@ -245,7 +259,7 @@ export async function saveNote(message, vault, channel, bindingId) {
     if (note.source) lines.push('', '[打开原文](<' + note.source.replace(/[<>]/g, value => encodeURIComponent(value)) + '>)');
     lines.push('', ...body);
     const file = path.join(notes, safeName(note.title, source) + ' - ' + note.id + '.md');
-    fs.writeFileSync(file, lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n');
+    writeComplete(file, lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n');
     const clip = target ? { ...target, channel, id: note.id, title: note.title, notePath: file, attachments, vault } : null;
     return { title: note.title, file, clip };
   }
@@ -268,7 +282,7 @@ export async function saveNote(message, vault, channel, bindingId) {
         if (!content) throw new Error('未附带文件');
         files.set(name, saveFile(name, content, childId));
         media.used = true;
-      } catch (error) { problems.push(name + '：' + error.message); }
+      } catch (error) { if (error.syscall) throw error; problems.push(name + '：' + error.message); }
     }
     const rendered = chatRecordMarkdown(record.body, files, true);
     // 同一条文字里还可能有别的网址，优先选择能读取原文的那个。每篇只允许一个任务写回。
@@ -323,6 +337,10 @@ export async function saveNote(message, vault, channel, bindingId) {
         note.title ||= '图片 ' + when;
         note.tags.push('图片');
         body.push(embed(saveFile('图片' + (sniff(bytes) || '.jpg'), bytes)));
+      } else if (item.type === 'transcript') {
+        note.title ||= '语音：' + item.text.replace(/\s+/g, ' ').slice(0, 30);
+        note.tags.push('语音');
+        body.push('**语音转文字：** ' + escapeText(item.text));
       } else if (item.type === 'voice') {
         const voice = item;
         let bytes = await item.load();
@@ -355,7 +373,7 @@ export async function saveNote(message, vault, channel, bindingId) {
           }
           for (const record of records) {
             try { saveRecord(record, zipFiles); }
-            catch (error) { problems.push('第 ' + recordIndex + ' 条保存失败：' + error.message); }
+            catch (error) { if (error.syscall) throw error; problems.push('第 ' + recordIndex + ' 条保存失败：' + error.message); }
           }
           // 未被正文引用的附件也保留，无法识别格式时仍保存整份文字。
           const media = new Map();
@@ -364,7 +382,7 @@ export async function saveNote(message, vault, channel, bindingId) {
             try {
               const content = item.load();
               if (content) media.set(name, saveFile(name, content));
-            } catch (error) { problems.push(name + '：' + error.message); }
+            } catch (error) { if (error.syscall) throw error; problems.push(name + '：' + error.message); }
           }
           if (records.length && entries.length) continue;
           const record = chatRecordMarkdown(text, media);
@@ -378,6 +396,7 @@ export async function saveNote(message, vault, channel, bindingId) {
         }
       }
     } catch (error) {
+      if (error.syscall || item.ref) throw error;
       problems.push(error.message);
       body.push('⚠️ ' + escapeText(error.message));
     }

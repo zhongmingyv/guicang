@@ -4,7 +4,7 @@ import { DWClient, TOPIC_ROBOT } from 'dingtalk-stream';
 const api = 'https://api.dingtalk.com/v1.0/';
 const maxBytes = 100 * 1024 * 1024;
 
-function incoming(data, appId, robotCode, download) {
+function incoming(data, appId, robotCode) {
   if (String(data.conversationType) !== '1' || !data.senderStaffId || !data.msgId ||
       (data.robotCode && data.robotCode !== robotCode) ||
       (data.senderCorpId && data.chatbotCorpId && data.senderCorpId !== data.chatbotCorpId)) return null;
@@ -13,7 +13,7 @@ function incoming(data, appId, robotCode, download) {
   function media(type, info) {
     const code = info.downloadCode || info.pictureDownloadCode;
     if (code) items.push({ type, name: info.fileName, extension: '.amr', text: info.recognition,
-      load: () => download(code) });
+      ref: code });
   }
   switch (data.msgtype) {
     case 'text':
@@ -83,13 +83,15 @@ export function createTransport({ appId, appSecret, robotCode = appId }, Client 
   }
 
   return {
+    loadMedia: download,
     async connect(receive, status) {
       stream.registerCallbackListener(TOPIC_ROBOT, packet => {
         try {
-          const msg = incoming(JSON.parse(packet.data), appId, robotCode, download);
+          const msg = incoming(JSON.parse(packet.data), appId, robotCode);
+          const work = msg && receive(msg);
           stream.socketCallBackResponse(packet.headers.messageId, { success: true });
-          if (msg) Promise.resolve(receive(msg)).catch(() => status(null, '消息处理失败，请重试。'));
-        } catch { status(null, '消息解析失败，请检查机器人配置。'); }
+          Promise.resolve(work).catch(() => status(null, '消息处理失败，请重试。'));
+        } catch { status(null, '消息接收失败，请检查磁盘空间和机器人配置。'); }
       });
       let online;
       function check() {

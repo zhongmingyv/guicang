@@ -25,6 +25,8 @@ const bundled = [
   { key: 'yuque', name: '语雀', tag: '语雀', home: 'https://www.yuque.com/dashboard' },
   { key: 'yinxiang', name: '印象笔记', tag: '印象笔记', home: 'https://web.yinxiang.com/' },
   { key: 'youdao', name: '有道云笔记', tag: '有道云笔记', home: 'https://note.youdao.com/web/' },
+  { key: 'notion', name: 'Notion', tag: 'Notion', home: 'https://www.notion.so/my-integrations', assets: ['note-api.js'], api: true },
+  { key: 'siyuan', name: '思源笔记', tag: '思源笔记', home: 'http://127.0.0.1:6806/', assets: ['note-api.js'], api: true },
   { key: 'qzone', name: 'QQ空间', tag: 'QQ空间', home: 'https://user.qzone.qq.com/', assets: ['profile.js'] },
   { key: 'weibo', name: '微博', tag: '微博', home: 'https://weibo.com/', assets: ['profile.js'] }
 ];
@@ -425,6 +427,15 @@ async function showPlatform(browser, session, key, background = false) {
       await navigate(context, plugin.queue);
     }
     session.opened = true;
+    return;
+  }
+  // API 平台在归档页配置连接，无需另外加载网站或本地编辑器。
+  if (plugin.api) {
+    const context = queue?.context ?? first ?? (await command('browsingContext.create', { type: 'tab' })).context;
+    if (!queue) await navigate(context, plugin.queue);
+    await command('browsingContext.activate', { context });
+    session.opened = true;
+    preferredBrowsers.set(key, browser);
     return;
   }
   const page = contexts.find(tab => {

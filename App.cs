@@ -11,6 +11,7 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace EdgeObsidian
 {
@@ -27,6 +28,7 @@ namespace EdgeObsidian
         [STAThread]
         private static void Main(string[] args)
         {
+            bool background = args.Contains("--tray", StringComparer.Ordinal);
             bool first;
             string identifier;
             using (var sha = SHA256.Create())
@@ -37,12 +39,12 @@ namespace EdgeObsidian
             {
                 if (!first)
                 {
-                    show.Set();
+                    if (!background) show.Set();
                     return;
                 }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new MainWindow(args.Contains("--open-edge", StringComparer.Ordinal), show));
+                Application.Run(new MainWindow(args.Contains("--open-edge", StringComparer.Ordinal), show, background));
             }
         }
     }
@@ -67,7 +69,8 @@ namespace EdgeObsidian
             new[] { "zhihu", "知乎" }, new[] { "csdn", "CSDN" },
             new[] { "tieba", "百度贴吧" }, new[] { "toutiao", "今日头条" },
             new[] { "yuque", "语雀" }, new[] { "yinxiang", "印象笔记" },
-            new[] { "youdao", "有道云笔记" }, new[] { "qzone", "QQ空间" },
+            new[] { "youdao", "有道云笔记" }, new[] { "notion", "Notion" },
+            new[] { "siyuan", "思源笔记" }, new[] { "qzone", "QQ空间" },
             new[] { "weibo", "微博" }, new[] { "bookmarks", "浏览器书签" }
         };
         private static readonly string[][] Browsers = {
@@ -87,7 +90,7 @@ namespace EdgeObsidian
         private System.Windows.Forms.Timer updateTimer;
         private UpdateInfo pendingUpdate;
 
-        internal MainWindow(bool openEdge, EventWaitHandle show)
+        internal MainWindow(bool openEdge, EventWaitHandle show, bool background = false)
         {
             settingsFile = Path.Combine(root, "state", "settings.json");
             settings = ReadSettings();
@@ -97,7 +100,8 @@ namespace EdgeObsidian
             // 平台按钮每行 3 个，每多一行窗口加高 44；「绑定 Bot」一栏高 BotCardHeight。
             int extra = ((Platforms.Length + 2) / 3 - 3) * 44;
             const int BotCardHeight = 98;
-            int height = 86 + 186 + BotCardHeight + 256 + extra + 46;
+            const int HeaderHeight = 104;
+            int height = HeaderHeight + 186 + BotCardHeight + 256 + extra + 46;
             ClientSize = new Size(720, height);
             MinimumSize = SizeFromClientSize(new Size(680, height - 8));
             BackColor = Color.FromArgb(243, 244, 249);
@@ -106,7 +110,7 @@ namespace EdgeObsidian
             AutoScaleMode = AutoScaleMode.Dpi;
 
             var layout = Grid(1, 5);
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, HeaderHeight));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 186));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, BotCardHeight));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 256 + extra));
@@ -121,7 +125,8 @@ namespace EdgeObsidian
             header.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             header.Controls.Add(Label("归仓", 19F, FontStyle.Bold, Color.White), 0, 0);
-            header.Controls.Add(Label("将浏览器收藏和扩展传入的内容保存到本地笔记库。", 9.5F, FontStyle.Regular, Color.FromArgb(224, 224, 242)), 0, 1);
+            header.Controls.Add(Label("本地笔记库，无需部署服务器。本机直连已绑定的 Bot，无需第三方中转。\n私聊 Bot 即可查询本地知识库，查询结果只通过对应的 Bot 回给你。",
+                9.5F, FontStyle.Regular, Color.FromArgb(224, 224, 242)), 0, 1);
             var settingsButton = BuildSettingsButton();
             header.Controls.Add(settingsButton, 1, 0);
             header.SetRowSpan(settingsButton, 2);
@@ -252,9 +257,15 @@ namespace EdgeObsidian
             archiveButton.Click += delegate { openMenu.Show(archiveButton, new Point(0, archiveButton.Height)); };
             choose.Click += delegate { ChooseVault(); };
             InitializeVault();
+            if (background)
+            {
+                ShowInTaskbar = false;
+                WindowState = FormWindowState.Minimized;
+            }
             Shown += delegate
             {
-                if (openEdge) OpenPlatform("edge", null);
+                if (background) Hide();
+                else if (openEdge) OpenPlatform("edge", null);
                 else if (!settings.ArchiveInitialized) OpenPlatform(settings.Browser, null);
                 // 书签清单只在内容变化时改写，启动时顺便同步一次。
                 SyncBookmarks(false);
@@ -278,19 +289,56 @@ namespace EdgeObsidian
             SetupTray(show);
         }
 
+        private const string StartupPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string StartupName = "Guicang";
+        private static string StartupCommand { get { return "\"" + Application.ExecutablePath + "\" --tray"; } }
+
+        private static bool StartupEnabled()
+        {
+            using (var run = Registry.CurrentUser.OpenSubKey(StartupPath))
+                return run != null && String.Equals(run.GetValue(StartupName) as string, StartupCommand, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void ChangeStartup(bool enable)
+        {
+            using (var run = Registry.CurrentUser.CreateSubKey(StartupPath))
+            {
+                if (enable) run.SetValue(StartupName, StartupCommand, RegistryValueKind.String);
+                else if (String.Equals(run.GetValue(StartupName) as string, StartupCommand, StringComparison.OrdinalIgnoreCase))
+                    run.DeleteValue(StartupName, false);
+            }
+        }
+
         private Button BuildSettingsButton()
         {
             var button = Button("设置 ▾", false);
-            button.Margin = new Padding(0, 16, 0, 16);
+            button.Margin = new Padding(0, 6, 0, 44);
             button.BackColor = Color.FromArgb(56, 58, 89);
             button.ForeColor = Color.White;
             button.FlatAppearance.MouseOverBackColor = Accent;
             var panel = new ContextMenuStrip {
-                ShowImageMargin = false, Font = new Font(Font.FontFamily, 10F), BackColor = Color.White, ForeColor = Ink,
+                ShowImageMargin = false, ShowCheckMargin = true, Font = new Font(Font.FontFamily, 10F), BackColor = Color.White, ForeColor = Ink,
                 MinimumSize = new Size(154, 0), Padding = new Padding(10, 8, 10, 6), AccessibleName = "归仓设置"
             };
             panel.Items.Add("对话记录", null, delegate { ShowChatLog(); });
             panel.Items.Add("搜索访问", null, delegate { ShowSearchSettings(); });
+            var startup = new ToolStripMenuItem("开机自启动") { ToolTipText = "登录 Windows 后自动运行归仓，隐藏到系统托盘" };
+            panel.Items.Add(startup);
+            panel.Opening += delegate
+            {
+                try { startup.Checked = StartupEnabled(); startup.Enabled = true; }
+                catch (Exception) { startup.Enabled = false; }
+            };
+            startup.Click += delegate
+            {
+                try
+                {
+                    ChangeStartup(!startup.Checked);
+                    startup.Checked = StartupEnabled();
+                    SetBrowserStatus(startup.Checked ? "已开启自启动，登录 Windows 后归仓会在托盘运行。" : "已关闭开机自启动。", Success);
+                }
+                catch (Exception) { SetBrowserStatus("无法修改自启动设置，请检查 Windows 用户权限。", ErrorColor); }
+            };
             panel.Items.Add(new ToolStripSeparator());
             panel.Items.Add("打开官网", null, delegate { OpenUrl(Website); });
             foreach (ToolStripMenuItem item in panel.Items.OfType<ToolStripMenuItem>())
@@ -477,6 +525,7 @@ namespace EdgeObsidian
 
         private void ShowFromTray()
         {
+            if (!ShowInTaskbar) ShowInTaskbar = true;
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();

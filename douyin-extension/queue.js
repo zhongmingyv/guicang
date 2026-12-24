@@ -1,5 +1,5 @@
-import { inspectPage } from './capture.js';
 import { platform } from './platform.js';
+const inspectPage = platform.api ? null : (await import('./capture.js')).inspectPage;
 
 const base = 'http://127.0.0.1:17483';
 const { name, site, homePath, profilePath, label } = platform;
@@ -77,11 +77,13 @@ let scanning = false;
 let pause = false;
 
 function status(message) { elements.status.textContent = message; }
-status('在当前浏览器登录' + name + '后即可同步。');
+if (platform.api) platform.api.setup(elements, status);
+else status('在当前浏览器登录' + name + '后即可同步。');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function controls() {
   const busy = working || scanning;
+  platform.api?.busy(busy);
   elements.sync.disabled = busy;
   elements.scan.disabled = busy;
   elements.source.disabled = busy;
@@ -92,6 +94,7 @@ function controls() {
 }
 
 async function availableTabs() {
+  if (platform.api) return;
   const tabs = await chrome.tabs.query({ url: pageOrigins.map(origin => origin + '/*'), currentWindow: true });
   const previous = elements.source.value || initialTab;
   elements.source.replaceChildren();
@@ -144,6 +147,14 @@ async function scan() {
   scanning = true;
   controls();
   try {
+    if (platform.api) {
+      rows.clear();
+      elements.items.replaceChildren();
+      const { entries } = await platform.collect({ status, paused: () => false, delay });
+      for (const note of entries.values()) add(note);
+      status(entries.size ? '已读取 ' + entries.size + ' 篇。勾选后点「归档选中」。' : platform.emptyMessage);
+      return;
+    }
     await availableTabs();
     if (!elements.source.value) throw new Error('请先登录' + name + '并打开「' + label + '」，或打开一篇笔记。');
     const data = await page(Number(elements.source.value));

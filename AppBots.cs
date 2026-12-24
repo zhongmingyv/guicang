@@ -12,6 +12,47 @@ namespace EdgeObsidian
 {
     internal sealed partial class MainWindow
     {
+        // 所有收件箱使用本机随机密钥，再按绑定派生。只把密钥传给子进程的标准输入。
+        private string InboxKey()
+        {
+            var directory = Path.Combine(root, "state", "bots");
+            Directory.CreateDirectory(directory);
+            var file = Path.Combine(directory, "inbox-key.dat");
+            if (!File.Exists(file))
+            {
+                var key = new byte[32];
+                using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(key);
+                File.WriteAllBytes(file + ".tmp", ProtectedData.Protect(key, null, DataProtectionScope.CurrentUser));
+                File.Move(file + ".tmp", file);
+            }
+            return Convert.ToBase64String(ProtectedData.Unprotect(File.ReadAllBytes(file), null, DataProtectionScope.CurrentUser));
+        }
+
+        private static void SetBotButton(Button button, string name, string state)
+        {
+            if (button.Tag == null)
+            {
+                var tip = new ToolTip();
+                button.Tag = tip;
+                button.Disposed += delegate { tip.Dispose(); };
+                button.Paint += (sender, args) =>
+                {
+                    var label = button.AccessibleDescription;
+                    if (String.IsNullOrEmpty(label)) return;
+                    var color = label == "已连接" || label == "已绑定" ? Color.FromArgb(105, 236, 185)
+                        : label == "未连接" ? Color.LightSalmon : Color.Khaki;
+                    var size = Math.Max(6, button.Height / 5);
+                    args.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    using (var brush = new SolidBrush(color)) args.Graphics.FillEllipse(brush, button.Width - size - 4, 4, size, size);
+                };
+            }
+            button.Text = name + (state.Length == 0 ? "" : " ▾");
+            button.AccessibleName = name + (state.Length == 0 ? "" : " · " + state);
+            button.AccessibleDescription = state;
+            ((ToolTip)button.Tag).SetToolTip(button, state.Length == 0 ? "绑定" + name : button.AccessibleName);
+            button.Invalidate();
+        }
+
         // 每个平台有自己的进程和 Windows 用户绑定。应用密钥只经标准输入传递，不进入命令行。
         private sealed class Credentials
         {
@@ -30,7 +71,7 @@ namespace EdgeObsidian
 
             internal void ShowState(string state)
             {
-                Button.Text = Name + (state.Length == 0 ? "" : " · " + state + " ▾");
+                SetBotButton(Button, Name, state);
             }
 
             internal void Save(Credentials credentials)
@@ -73,7 +114,7 @@ namespace EdgeObsidian
                 Button = Button(name, true) };
             SetLogo(bot.Button, key);
             bot.Button.Margin = new Padding(8, 3, 0, 4);
-            if (File.Exists(bot.File)) bot.ShowState("已绑定");
+            bot.ShowState(File.Exists(bot.File) ? "已绑定" : "");
             bot.Button.Click += delegate
             {
                 if (!File.Exists(bot.File)) { PairBot(bot); return; }
@@ -218,12 +259,13 @@ namespace EdgeObsidian
             };
             try
             {
+                var inboxKey = InboxKey();
                 bot.Worker = process;
                 process.Start();
                 process.BeginOutputReadLine();
                 process.BeginErrorReadLine();
                 process.StandardInput.WriteLine(new JavaScriptSerializer().Serialize(new {
-                    credentials.appId, credentials.appSecret, credentials.robotCode, credentials.userId, pairCode = code
+                    credentials.appId, credentials.appSecret, credentials.robotCode, credentials.userId, pairCode = code, inboxKey
                 }));
                 process.StandardInput.Flush();
             }
@@ -246,14 +288,14 @@ namespace EdgeObsidian
 
             internal PairDialog(AppBot bot, Action<string> open)
             {
-                bool feishu = bot.Key == "feishu";
+                bool feishu = bot.Key == "feishu", ding = bot.Key == "dingtalk", wecom = bot.Key == "wecom";
                 Text = "绑定" + bot.Name + "机器人";
                 StartPosition = FormStartPosition.CenterParent;
                 FormBorderStyle = FormBorderStyle.FixedDialog;
                 MinimizeBox = MaximizeBox = ShowInTaskbar = false;
                 Font = new Font("Microsoft YaHei UI", 9F);
                 AutoScaleMode = AutoScaleMode.Dpi;
-                ClientSize = new Size(570, feishu ? 418 : 458);
+                ClientSize = new Size(570, ding ? 458 : 418);
                 BackColor = Color.White;
                 ForeColor = Ink;
 
@@ -261,24 +303,27 @@ namespace EdgeObsidian
                 layout.Padding = new Padding(22, 15, 22, 14);
                 layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
                 layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-                foreach (var h in new[] { 32, 48, 40, 40, feishu ? 0 : 40, 42, 42, 40, 40, 27, 38 })
+                foreach (var h in new[] { 32, 48, 40, 40, ding ? 40 : 0, 42, 42, 40, 40, 27, 38 })
                     layout.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
                 Controls.Add(layout);
-                var heading = MainWindow.Label("1   连接" + bot.Name + "应用", 11F, FontStyle.Bold, Ink);
+                var heading = MainWindow.Label("1   连接" + bot.Name + "机器人", 11F, FontStyle.Bold, Ink);
                 layout.Controls.Add(heading, 0, 0);
                 layout.SetColumnSpan(heading, 2);
                 var guide = MainWindow.Label(feishu
                     ? "创建企业自建应用，添加机器人。连接后选长连接，订阅接收消息和卡片回传交互，开通单聊、发送消息和资源权限并发布。"
-                    : "创建企业内部应用并添加机器人，接收模式选择 Stream。开通单聊发送、附件下载和媒体上传权限，发布给自己使用。", 9F, FontStyle.Regular, Muted);
+                    : ding ? "创建企业内部应用并添加机器人，接收模式选择 Stream。开通单聊发送、附件下载和媒体上传权限，发布给自己使用。"
+                    : wecom ? "在企业微信创建智能机器人，选择 API 模式和长连接，复制 Bot ID 和 Secret。将可用范围设为自己。"
+                    : "在 QQ 开放平台创建 QQ 机器人，启用单聊消息，使用 WebSocket 长连接。复制 App ID 和 App Secret。", 9F, FontStyle.Regular, Muted);
                 layout.Controls.Add(guide, 0, 1);
                 layout.SetColumnSpan(guide, 2);
 
-                var id = Input(layout, feishu ? "App ID" : "Client ID", 2);
-                var secret = Input(layout, feishu ? "App Secret" : "Client Secret", 3);
+                var id = Input(layout, ding ? "Client ID" : wecom ? "Bot ID" : "App ID", 2);
+                var secret = Input(layout, ding ? "Client Secret" : wecom ? "Secret" : "App Secret", 3);
                 secret.UseSystemPasswordChar = true;
-                var robot = feishu ? null : Input(layout, "RobotCode（选填）", 4);
+                var robot = ding ? Input(layout, "RobotCode（选填）", 4) : null;
                 var console = new LinkLabel { Text = "打开开发者后台", AutoSize = true, Anchor = AnchorStyles.Left, LinkColor = Accent };
-                console.LinkClicked += delegate { open(feishu ? "https://open.feishu.cn/app" : "https://open-dev.dingtalk.com/"); };
+                console.LinkClicked += delegate { open(feishu ? "https://open.feishu.cn/app" : ding ? "https://open-dev.dingtalk.com/"
+                    : wecom ? "https://work.weixin.qq.com/wework_admin/frame" : "https://q.qq.com/"); };
                 layout.Controls.Add(console, 0, 5);
                 var connect = MainWindow.Button("连接并生成配对码", true);
                 connect.Margin = new Padding(3, 3, 3, 4);

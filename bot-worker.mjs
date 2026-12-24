@@ -13,35 +13,41 @@ export function createSession({ channel, config, transport, publish, base }) {
   let userId = config.userId, busy = false, closed = false, service;
   const status = (text, level = 'muted') => publish('transport', { text, level });
   function activate() {
-    service = createBot({ channel, botId, userId, base, publish, sendText: transport.sendText, sendImage: transport.sendImage });
+    service = createBot({ channel, botId, userId, base, publish, sendText: transport.sendText, sendImage: transport.sendImage,
+      loadMedia: transport.loadMedia, inboxKey: config.inboxKey || config.appSecret, deferRecovery: true });
   }
   if (userId) activate();
   else if (!/^[A-Z0-9]{10}$/.test(pairCode ?? '')) throw new Error('缺少配对码');
 
-  async function receive(message) {
+  function receive(message) {
     if (closed || !message?.direct || !message.sender || !message.id || message.botId !== botId) return;
     const { sender, items } = message;
     const text = items.length === 1 && items[0].type === 'text' ? items[0].text.trim() : '';
     const code = /^绑定\s*([A-Z0-9]{10})$/i.exec(text)?.[1].toUpperCase();
     if (!userId) {
       if (busy || !code || code !== pairCode || Date.now() >= expires || message.action) return;
-      busy = true;
-      try {
-        // 先验证私聊发送权限，成功后再允许该用户查询和归档。
-        await transport.sendText(message, '归仓已验证私聊身份。链接和附件直接发，纯文字请发「存 文字」，查笔记请发「查 关键词」。');
-        if (closed) return;
-        userId = sender;
-        activate();
-        publish('paired', { userId });
-      } catch {
-        publish('status', { level: 'error', text: source + ' 私聊回复失败，请检查机器人发送消息权限后重新发送配对码。' });
-      } finally { busy = false; }
-      return;
+      return pair(message, sender);
     }
     if (sender !== userId || code) return;
-    // 平台消息 ID 长度和字符集不同，转换成安全、稳定且不会跨应用冲突的文件名。
+    // 同步入队，使钉钉等通道可以在持久化成功后立即确认收件。
     const id = channel + '-' + crypto.createHash('sha256').update(JSON.stringify([botId, userId, message.id])).digest('hex').slice(0, 24);
-    await service.handle({ ...message, id });
+    return service.handle({ ...message, id });
+  }
+
+  async function pair(message, sender) {
+    busy = true;
+    try {
+      // 先验证私聊发送权限，成功后再允许该用户查询和归档。
+      await transport.sendText(message, '归仓已验证私聊身份。链接和附件直接发，纯文字请发「存 文字」，查笔记请发「查 关键词」。');
+      if (closed) return;
+      userId = sender;
+      activate();
+      publish('paired', { userId });
+      service.recover();
+    } catch {
+      if (!service) userId = null;
+      publish('status', { level: 'error', text: source + ' 私聊配对失败，请检查应用权限和本机存储后重新发送配对码。' });
+    } finally { busy = false; }
   }
 
   return {
@@ -50,7 +56,10 @@ export function createSession({ channel, config, transport, publish, base }) {
         if (closed) return;
         if (online === null) publish('status', { level: 'error', text: source + ' ' + detail });
         else if (!online) status(source + ' ' + (detail || '连接中断，正在重连…'), 'error');
-        else status(source + (userId ? ' 已连接。' : ' 已连接，请在私聊中发送配对码。'), 'success');
+        else {
+          status(source + (userId ? ' 已连接。' : ' 已连接，请在私聊中发送配对码。'), 'success');
+          service?.recover();
+        }
       });
     },
     async close() {
@@ -76,8 +85,8 @@ function main(channel) {
   input.once('line', async line => {
     try {
       const config = JSON.parse(line);
-      if (!config.appId || !config.appSecret || !['feishu', 'dingtalk'].includes(channel)) return fail();
-      const adapter = channel === 'feishu' ? await import('./bot-feishu.mjs') : await import('./bot-dingtalk.mjs');
+      if (!config.appId || !config.appSecret || !['feishu', 'dingtalk', 'qqbot', 'wecom'].includes(channel)) return fail();
+      const adapter = await import('./bot-' + channel + '.mjs');
       if (closing) return;
       session = createSession({ channel, config, transport: adapter.createTransport(config), publish });
       await session.start();

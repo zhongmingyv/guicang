@@ -6,7 +6,9 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { createBot } from '../bot-core.mjs';
 import { startArchive } from '../archive.mjs';
-import { saveNote } from '../bot-notes.mjs';
+import { BOT_FOLDERS, saveNote } from '../bot-notes.mjs';
+import { createTransport as qqbot } from '../bot-qqbot.mjs';
+import { createTransport as wecom } from '../bot-wecom.mjs';
 import { createSession } from '../bot-worker.mjs';
 import { createTransport as feishu } from '../bot-feishu.mjs';
 import { createTransport as dingtalk } from '../bot-dingtalk.mjs';
@@ -46,9 +48,9 @@ function boundBot(f, channel, userId = 'me') {
   return { replies, send: (id, text, extra) => bot.handle({ ...message(id, text, userId), ...extra }) };
 }
 
-test('三个入口都能存多行正文，去掉指令，查找和保护规则照常生效', async t => {
+test('五个入口都能存多行正文，去掉指令，查找和保护规则照常生效', async t => {
   const f = fixture(t);
-  for (const [channel, folder] of [['clawbot', 'ClawBot'], ['feishu', '飞书'], ['dingtalk', '钉钉']]) {
+  for (const [channel, folder] of Object.entries(BOT_FOLDERS)) {
     const { send, replies } = boundBot(f, channel);
     const title = '查明天的安排' + folder;
     const content = title + '\n第二行原文';
@@ -80,7 +82,7 @@ test('三个入口都能存多行正文，去掉指令，查找和保护规则�
 
 test('纯文字必须同条发「存 空格 正文」，单独发存、引用、加号或冒号都不保存也不等下一条', async t => {
   const f = fixture(t);
-  for (const channel of ['clawbot', 'feishu', 'dingtalk']) {
+  for (const channel of Object.keys(BOT_FOLDERS)) {
     const { send, replies } = boundBot(f, channel);
     for (const extra of [{ direct: false }, { sender: 'other' }, { botId: 'other' }, { action: true }]) {
       await send('ignore', '存 不能写入', extra);
@@ -120,7 +122,7 @@ test('无法识别的条目不会让普通文字误存，带分享链接的消�
 
 test('图片、视频、文件和语音直接归档，不依赖存命令或前一条消息', async t => {
   const f = fixture(t);
-  for (const [channel, folder] of [['clawbot', 'ClawBot'], ['feishu', '飞书'], ['dingtalk', '钉钉']]) {
+  for (const [channel, folder] of Object.entries(BOT_FOLDERS)) {
     const { send } = boundBot(f, channel);
     for (const type of ['image', 'video', 'file', 'voice']) {
       if (type === 'video') await send('only', '存');
@@ -392,7 +394,7 @@ test('同名用户同时登录，二维码和抓取回执只回原平台、原�
   assert.equal(fs.existsSync(receipt), false);
 });
 
-test('三个入口直接发送相同链接，浏览器逆序写回原收藏目录，再由各自的机器人回复', async t => {
+test('五个入口直接发送相同链接，浏览器逆序写回原收藏目录，再由各自的机器人回复', async t => {
   const f = fixture(t);
   const plugin = { id: 'f'.repeat(32), key: 'wechat', name: '微信' };
   const server = await startArchive({ plugins: [plugin], settingsFile: path.join(f.base, 'state', 'settings.json'), port: 0 });
@@ -405,7 +407,7 @@ test('三个入口直接发送相同链接，浏览器逆序写回原收藏目�
     return answer;
   }
   const replies = [];
-  const channels = { feishu: '飞书', dingtalk: '钉钉', clawbot: 'ClawBot' };
+  const channels = BOT_FOLDERS;
   for (const channel of Object.keys(channels)) {
     const bot = createBot({ ...f, channel, botId: 'app', userId: 'me',
       sendText: (target, text) => replies.push([channel, text]) });
@@ -441,4 +443,192 @@ test('普通笔记里提及的网址不自动打开，单发 HTTPS 网址和链�
     assert.equal((await save(3, 'https://example.org/post')).clip.mode, 'article');
     assert.equal((await save(4, '[链接] 网页\nhttps://example.org/post')).clip.mode, 'article');
   }
+});
+
+test('五端入队后立刻退出，重启按顺序处理文字和附件，隔离账号、加密内容、去重', async t => {
+  const f = fixture(t);
+  for (const [channel, folder] of Object.entries(BOT_FOLDERS)) {
+    const replies = [], downloads = [];
+    function start(userId = 'me') {
+      const bot = createBot({ ...f, channel, userId, botId: 'app', inboxKey: 'test-desktop-key',
+        sendText(to, text) { replies.push([to.sender, text]); },
+        loadMedia(ref) { downloads.push(ref); return Buffer.from('attachment-content'); } });
+      f.sessions.push(bot);
+      return bot;
+    }
+    const old = start();
+    const text = message('text', '存 断点恢复专用密语');
+    const file = { ...message('file', ''), items: [{ type: 'file', name: '材料.txt', ref: 'test-private-download-id' }] };
+    old.handle(text);
+    old.handle(file);
+    old.handle(text);
+    old.close();
+    assert.equal(replies.length, 0);
+    assert.deepEqual(downloads, []);
+    const dir = path.join(f.base, 'state', 'bots', 'pending');
+    for (const filename of fs.readdirSync(dir)) {
+      const blob = fs.readFileSync(path.join(dir, filename));
+      assert.ok(!blob.includes('断点恢复专用密语') && !blob.includes('test-private-download-id'));
+    }
+    const another = start('someone');
+    await another.recover();
+    another.close();
+    assert.equal(replies.length, 0);
+    const restored = start();
+    await restored.recover();
+    assert.equal(replies.length, 2);
+    assert.ok(replies.every(([sender]) => sender === 'me'));
+    assert.match(replies[0][1], /断点恢复专用密语/);
+    assert.match(replies[1][1], /材料/);
+    assert.equal(fs.readFileSync(path.join(f.vault, folder, '附件', 'file', '材料.txt'), 'utf8'), 'attachment-content');
+    await restored.handle(text);
+    await restored.handle(file);
+    restored.close();
+    await start().recover();
+    assert.equal(replies.length, 2);
+    assert.deepEqual(downloads, ['test-private-download-id']);
+  }
+});
+
+test('笔记库暂时掉线时缓存已下载附件，切换库不串写，恢复原库后无需重新下载', async t => {
+  const f = fixture(t);
+  const settings = path.join(f.base, 'state', 'settings.json');
+  const file = { ...message('cached', ''), items: [{ type: 'file', ref: 'expiring' }] };
+  let attempts = 0;
+  function start() {
+    const bot = createBot({ ...f, channel: 'wecom', userId: 'me', botId: 'app', sendText() {},
+      loadMedia: () => {
+        attempts++;
+        if (attempts > 1) throw new Error('下载地址已过期');
+        return { buffer: Buffer.from('private-bytes'), filename: '报告.txt' };
+      } });
+    f.sessions.push(bot);
+    return bot;
+  }
+  const offline = path.join(f.base, 'later');
+  fs.writeFileSync(settings, JSON.stringify({ Vault: offline }));
+  const first = start();
+  await first.handle(file);
+  first.close();
+  assert.equal(f.events.at(-1).level, 'error');
+  f.protect();
+  const other = start();
+  await other.recover();
+  other.close();
+  assert.equal(fs.existsSync(path.join(f.vault, '企业微信')), false);
+  fs.mkdirSync(offline);
+  fs.writeFileSync(settings, JSON.stringify({ Vault: offline }));
+  await start().recover();
+  assert.equal(attempts, 1);
+  assert.equal(fs.readFileSync(path.join(offline, '企业微信', '附件', 'cached', '报告.txt'), 'utf8'), 'private-bytes');
+  assert.equal(f.events.filter(e => e.event === 'saved').length, 1);
+});
+
+test('附件写入后中断，恢复不会重复下载或生成第二份附件', async t => {
+  const f = fixture(t);
+  let count = 0;
+  function start() {
+    const bot = createBot({ ...f, channel: 'dingtalk', userId: 'me', botId: 'app', sendText() {},
+      loadMedia: () => { count++; return Buffer.from('cached bytes'); } });
+    f.sessions.push(bot);
+    return bot;
+  }
+  const notes = path.join(f.vault, '钉钉', '收藏');
+  const media = path.join(f.vault, '钉钉', '附件', 'detail');
+  // 用同名目录模拟笔记写入失败，保留已完成的附件。
+  const obstacle = path.join(notes, '报告 - detail.md');
+  fs.mkdirSync(obstacle, { recursive: true });
+  const first = start();
+  await first.handle({ ...message('detail', ''), items: [{ type: 'file', ref: 'file-key', name: '报告.txt' }] });
+  assert.equal(f.events.at(-1).level, 'error');
+  assert.deepEqual(fs.readdirSync(media), ['报告.txt']);
+  first.close();
+  fs.rmdirSync(obstacle);
+  await start().recover();
+  assert.equal(count, 1);
+  assert.deepEqual(fs.readdirSync(media), ['报告.txt']);
+  assert.deepEqual(fs.readdirSync(notes), ['报告 - detail.md']);
+  assert.equal(f.events.at(-1).event, 'saved');
+});
+
+test('QQ 仅接收本人 C2C，保存图片、收发配对和查询，用原消息编号回图', async t => {
+  const f = fixture(t);
+  const handlers = {}, replies = [], images = [];
+  let downloaded = 0, seq = 0;
+  class Client {
+    constructor(options) { assert.equal(options.intents, 1 << 25); }
+    on(key, cb) { handlers[key] = cb; }
+    async start() { handlers.ready(); }
+    sendText(to, text) { replies.push([to, text]); }
+    sendImage(to, input) { images.push([to, input]); }
+    stop() {}
+  }
+  const transport = qqbot(app, Client, async () => { downloaded++; return new Response('qq-image'); });
+  const session = createSession({ ...f, channel: 'qqbot', config: app, transport });
+  f.sessions.push(session);
+  await session.start();
+  const send = (content, extra) => handlers.message({}, { kind: 'c2c', author: { id: 'me' }, messageId: String(++seq), content, ...extra });
+  const pair = '绑定 ' + app.pairCode;
+  await send(pair, { kind: 'group' });
+  await send(pair, { author: { id: 'bot', isBot: true } });
+  assert.equal(replies.length, 0);
+  await send(pair);
+  assert.match(replies[0][1], /身份/);
+  const photo = { attachments: [{ content_type: 'image/png', url: 'https://gchat.qpic.cn/photo' }] };
+  await send('', { ...photo, author: { id: 'other' } });
+  assert.equal(downloaded, 0);
+  await send('', photo);
+  assert.equal(downloaded, 1);
+  assert.equal(path.dirname(f.events.at(-1).file), path.join(f.vault, 'QQ', '收藏'));
+  await send('存 腾讯私聊备忘');
+  assert.equal(f.events.at(-1).title, '腾讯私聊备忘');
+  await send('查 测试文章');
+  assert.match(replies.at(-1)[1], /找到 1 篇/);
+  assert.deepEqual(replies.at(-1)[0], { scope: 'c2c', targetId: 'me', msgId: String(seq) });
+  await transport.sendImage({ sender: 'me', context: 'id' }, 'qr.png');
+  assert.deepEqual(images, [[{ scope: 'c2c', targetId: 'me', msgId: 'id' }, { localPath: 'qr.png' }]]);
+});
+
+test('企业微信长连接鉴权、单聊配对、加密媒体下载、语音转写、文字和原图回复', async t => {
+  const f = fixture(t);
+  const handlers = {}, replies = [], images = [], downloads = [];
+  class Client {
+    constructor(options) { assert.equal(options.botId, app.appId); }
+    on(name, fn) { handlers[name] = fn; }
+    connect() { handlers.authenticated(); }
+    disconnect() {}
+    sendMessage(to, body) { replies.push([to, body.markdown.content]); }
+    downloadFile(url, key) { downloads.push([url, key]); return { buffer: Buffer.from('doc'), filename: '工作.txt' }; }
+    uploadMedia(bytes, options) { assert.equal(options.type, 'image'); return { media_id: 'qr' }; }
+    sendMediaMessage(...args) { images.push(args); }
+  }
+  const transport = wecom(app, Client);
+  const session = createSession({ ...f, channel: 'wecom', config: app, transport });
+  f.sessions.push(session);
+  await session.start();
+  let seq = 0;
+  const send = (content, extra) => handlers.message({ body: { chattype: 'single', aibotid: 'app', from: { userid: 'me' },
+    msgid: String(++seq), msgtype: 'text', text: { content }, ...extra } });
+  const pair = '绑定 ' + app.pairCode;
+  await send(pair, { chattype: 'group' });
+  await send(pair, { aibotid: 'other' });
+  assert.equal(replies.length, 0);
+  await send(pair);
+  assert.match(replies[0][1], /身份/);
+  await send('存 会议');
+  assert.equal(f.events.at(-1).title, '会议');
+  const file = { msgtype: 'file', file: { url: 'https://work.weixin.qq.com/doc', aeskey: 'mock' } };
+  await send('', { ...file, from: { userid: 'other' } });
+  await send('', file);
+  assert.deepEqual(downloads, [[file.file.url, 'mock']]);
+  const saved = f.events.at(-1).file;
+  assert.equal(path.dirname(saved), path.join(f.vault, '企业微信', '收藏'));
+  assert.ok(fs.readFileSync(saved, 'utf8').includes('工作.txt'));
+  await send('', { msgtype: 'voice', voice: { content: '查 测试文章' } });
+  assert.match(f.events.at(-1).title, /语音/);
+  await send('查 测试文章');
+  assert.match(replies.at(-1)[1], /找到 2 篇[\s\S]*语音：查 测试文章/);
+  assert.ok(replies.every(([to]) => to === 'me'));
+  await transport.sendImage({ sender: 'me' }, saved);
+  assert.deepEqual(images, [['me', 'image', 'qr']]);
 });

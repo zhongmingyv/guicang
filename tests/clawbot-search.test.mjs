@@ -291,7 +291,58 @@ test('查找或读取过程中修改保护列表，发送前再次检查范围',
   assert.match((await query(message('1'))).text, /搜索范围已更新/);
 });
 
-test('后台程序用当前消息的上下文回复，查询不落盘，登录和普通转发照常处理', { timeout: 15000 }, async t => {
+test('微信后台处理首条时中断，第二次启动按新游标继续，恢复整批未完成的消息', { timeout: 15000 }, async t => {
+  const { vault } = setup(t);
+  const root = path.join(vault, '.worker');
+  const state = path.join(root, 'state', 'clawbot');
+  fs.mkdirSync(state, { recursive: true });
+  for (const name of ['clawbot.mjs', 'login.mjs', 'bot-search.mjs', 'bot-inbox.mjs', 'bot-core.mjs', 'bot-notes.mjs', 'archive-history.mjs'])
+    fs.copyFileSync(new URL('../' + name, import.meta.url), path.join(root, name));
+  fs.writeFileSync(path.join(root, 'state', 'settings.json'), JSON.stringify({ Vault: vault }));
+  const batch = ['首条', '第二条', '第三条'].map((text, i) => {
+    const msg = message('存 ' + text, { context_token: 'ctx' + i });
+    msg.item_list[0].msg_id = String(800000 + i);
+    return msg;
+  });
+  let worker;
+  const replies = [], cursors = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    if (req.url.endsWith('/getupdates')) {
+      cursors.push(JSON.parse(raw).get_updates_buf);
+      if (cursors.length === 1) return res.end(JSON.stringify({ msgs: batch, get_updates_buf: 'next' }));
+      if (replies.length === 3) worker.stdin.end();
+      return setTimeout(() => res.end('{}'), 20);
+    }
+    if (req.url.endsWith('/sendmessage')) {
+      replies.push(JSON.parse(raw).msg.context_token);
+      if (replies.length === 1) { worker.kill(); return; }
+    }
+    res.end('{}');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const baseUrl = 'http://127.0.0.1:' + server.address().port;
+    fs.writeFileSync(path.join(state, 'account.json'), JSON.stringify({ ...account, token: 'mock', baseUrl }));
+    for (let round = 0; round < 2; round++) {
+      worker = spawn(process.execPath, ['clawbot.mjs', '--desktop'], { cwd: root, windowsHide: true, signal: t.signal });
+      worker.stdin.write(JSON.stringify({ cmd: 'init', value: 'test-key' }) + '\n');
+      const [code] = await once(worker, 'exit');
+      if (round) assert.equal(code, 0);
+      assert.equal(fs.readFileSync(path.join(state, 'cursor.txt'), 'utf8'), 'next');
+    }
+    assert.deepEqual(replies, ['ctx0', 'ctx1', 'ctx2']);
+    assert.deepEqual(cursors.slice(0, 2), ['', 'next']);
+    assert.equal(fs.readdirSync(path.join(vault, 'ClawBot'), { recursive: true }).filter(n => n.endsWith('.md')).length, 3);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
+test('后台程序用当前消息的上下文回复，查询不生成笔记，登录和普通转发照常处理', { timeout: 15000 }, async t => {
   const { vault, add } = setup(t);
   add('模拟密语', '正文开头' + '文'.repeat(1100) + '尾段', { link: url });
   writeMarkdown(vault, '个人/模拟密语.md', '保护内容');
@@ -299,7 +350,7 @@ test('后台程序用当前消息的上下文回复，查询不落盘，登录�
   const root = path.join(vault, '.worker');
   const state = path.join(root, 'state', 'clawbot');
   fs.mkdirSync(state, { recursive: true });
-  for (const name of ['clawbot.mjs', 'login.mjs', 'bot-search.mjs', 'bot-core.mjs', 'bot-notes.mjs', 'archive-history.mjs'])
+  for (const name of ['clawbot.mjs', 'login.mjs', 'bot-search.mjs', 'bot-inbox.mjs', 'bot-core.mjs', 'bot-notes.mjs', 'archive-history.mjs'])
     fs.copyFileSync(new URL('../' + name, import.meta.url), path.join(root, name));
   fs.writeFileSync(path.join(root, 'state', 'settings.json'), JSON.stringify({
     Vault: vault, ClawBotSearch: { [vault]: { ProtectedFolders: ['个人'] } }

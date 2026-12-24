@@ -23,34 +23,33 @@ namespace EdgeObsidian
 
         private TableLayoutPanel BuildBotCard()
         {
-            var card = Card(4, 2, 0);
-            card.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105));
-            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
-            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 31));
-            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 31));
-            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 41));
+            var card = Card(5, 2, 0);
+            for (int i = 0; i < 5; i++) card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
             card.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 41));
             var heading = Label("绑定 Bot", 11F, FontStyle.Bold, Ink);
             card.Controls.Add(heading, 0, 0);
             clawbotButton = Button("ClawBot", true);
             SetLogo(clawbotButton, "clawbot");
             clawbotButton.Margin = new Padding(0, 3, 0, 4);
             clawbotButton.Click += delegate { ClawbotClicked(); };
-            card.Controls.Add(clawbotButton, 1, 0);
-            card.Controls.Add(AddAppBot("feishu", "飞书"), 2, 0);
-            card.Controls.Add(AddAppBot("dingtalk", "钉钉"), 3, 0);
+            card.Controls.Add(clawbotButton, 0, 1);
+            card.Controls.Add(AddAppBot("feishu", "飞书"), 1, 1);
+            card.Controls.Add(AddAppBot("dingtalk", "钉钉"), 2, 1);
+            card.Controls.Add(AddAppBot("qqbot", "QQ"), 3, 1);
+            card.Controls.Add(AddAppBot("wecom", "企业微信"), 4, 1);
             botStatus = Label("", 9F, FontStyle.Regular, Muted);
-            card.Controls.Add(botStatus, 0, 1);
+            card.Controls.Add(botStatus, 1, 0);
             card.SetColumnSpan(botStatus, 4);
             clawbotBound = File.Exists(ClawbotAccount);
             UpdateClawbotButton();
-            SetBotStatus(clawbotBound ? "正在连接 ClawBot…" : "绑定后可以私聊机器人保存消息、查笔记或接收登录二维码。三个入口可同时使用。", Muted);
+            SetBotStatus(clawbotBound ? "正在连接 ClawBot…" : "可同时绑定多个机器人，私聊保存消息、查笔记或接收登录二维码。", Muted);
             return card;
         }
 
         private void UpdateClawbotButton()
         {
-            clawbotButton.Text = clawbotBound ? "ClawBot · 已绑定 ▾" : "ClawBot";
+            SetBotButton(clawbotButton, "ClawBot", clawbotBound ? "已绑定" : "");
         }
 
         private void SetBotStatus(string text, Color color)
@@ -142,7 +141,7 @@ namespace EdgeObsidian
                 return false;
             }
             var process = new Process { EnableRaisingEvents = true, StartInfo = new ProcessStartInfo {
-                FileName = NodeBinary(), Arguments = "\"" + script + "\"", WorkingDirectory = root,
+                FileName = NodeBinary(), Arguments = "\"" + script + "\" --desktop", WorkingDirectory = root,
                 CreateNoWindow = true, UseShellExecute = false, RedirectStandardInput = true,
                 RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
                 RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
@@ -167,10 +166,12 @@ namespace EdgeObsidian
             };
             try
             {
+                var inboxKey = InboxKey();
                 process.Start();
                 process.BeginOutputReadLine();
                 process.BeginErrorReadLine();
                 clawbot = process;
+                SendClawbot("init", inboxKey);
                 return true;
             }
             catch (Exception error)

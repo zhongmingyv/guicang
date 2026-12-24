@@ -94,7 +94,7 @@ namespace EdgeObsidian
                 layout.Controls.Add(path, 0, 0);
                 layout.SetColumnSpan(path, 2);
 
-                var description = MainWindow.Label("微信、飞书和钉钉共用这份保护列表。搜索会跳过受保护的文件夹及其所有子文件夹。", 9F, FontStyle.Regular, Muted);
+                var description = MainWindow.Label("所有机器人共用这份保护列表。搜索会跳过受保护的文件夹及其所有子文件夹。", 9F, FontStyle.Regular, Muted);
                 layout.Controls.Add(description, 0, 1);
                 layout.SetColumnSpan(description, 2);
                 layout.Controls.Add(MainWindow.Label("笔记库文件夹", 10F, FontStyle.Bold, Ink), 0, 2);

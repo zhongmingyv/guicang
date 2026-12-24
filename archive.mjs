@@ -20,7 +20,7 @@ const limits = new Map([
 const fileLimit = 300 * 1024 * 1024;
 const archiveId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 const assetLimit = 30;
-const namedFilePlugins = new Set(['wechat', 'youdao', 'yinxiang']);
+const namedFilePlugins = new Set(['wechat', 'youdao', 'yinxiang', 'notion', 'siyuan']);
 
 export function extensionId(manifestPath) {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -107,6 +107,8 @@ function metadata(value, plugin) {
   }
   if (plugin.key === 'xhs' && /^[a-f0-9]{24}$/i.test(value.id))
     source = 'https://www.xiaohongshu.com/explore/' + value.id.toLowerCase();
+  if (plugin.key === 'siyuan' && /^\d{14}-[a-z0-9]{7}$/.test(value.id))
+    source = 'siyuan://blocks/' + value.id;
   return {
     id: normalizeItemId(plugin, value.id),
     source,

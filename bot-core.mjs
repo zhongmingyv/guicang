@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { LOGINS } from './login.mjs';
 import { createSearch, commandText } from './bot-search.mjs';
 import { BOT_FOLDERS, parseShared, saveNote } from './bot-notes.mjs';
+import { openInbox } from './bot-inbox.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
@@ -37,7 +38,10 @@ export function clipAfterLogin(task, event) {
 }
 
 
-export function createBot({ channel, userId, botId, sendText, sendImage, publish = () => {}, base = root }) {
+// 独立调用的测试进程共用临时密钥。桌面程序始终传入 Windows 用户保护的持久密钥。
+const temporaryKey = crypto.randomBytes(32);
+export function createBot({ channel, userId, botId, sendText, sendImage, loadMedia, inboxKey,
+  publish = () => {}, base = root, deferRecovery = false }) {
   if (!Object.hasOwn(BOT_FOLDERS, channel) || !userId || !botId) throw new Error('缺少绑定身份');
   const folder = BOT_FOLDERS[channel];
   const bindingId = crypto.createHash('sha256').update(JSON.stringify([channel, botId, userId])).digest('hex').slice(0, 24);
@@ -46,6 +50,8 @@ export function createBot({ channel, userId, botId, sendText, sendImage, publish
   const settingsFile = path.join(base, 'state', 'settings.json');
   const seenFile = path.join(stateDir, channel === 'clawbot' ? 'seen.json' : 'seen-' + channel + '.json');
   fs.mkdirSync(stateDir, { recursive: true });
+  const inbox = openInbox(base, bindingId, inboxKey || temporaryKey);
+  const scheduled = new Set(), retries = new Map();
   let closed = false, checking = false, pending = Promise.resolve();
   function emit(event, data) { if (!closed) publish(event, { ...data, channel, source: folder }); }
   function status(text, level) { emit('status', { text, level }); }
@@ -76,8 +82,7 @@ export function createBot({ channel, userId, botId, sendText, sendImage, publish
     if (closed || !message?.direct || message.sender !== userId || message.botId !== botId) return;
     const id = message.id;
     if (!id) return;
-    const seen = readSeen();
-    if (seen.includes(id) || seen.includes(bindingId + ':' + id)) return;
+    if (wasSeen(id)) return;
     const loginAnswer = loginCommand(message);
     if (loginAnswer !== null) {
       markSeen(id);
@@ -112,27 +117,16 @@ export function createBot({ channel, userId, botId, sendText, sendImage, publish
   async function archiveMessage(message, explicit) {
     log('收到', explicit ? '［保存笔记］' :
       message.items.map(item => item.type === 'text' ? item.text : '［' + (item.name || item.type) + '］').join(' ').slice(0, 500));
-    let answer;
-    try {
-      const saved = await saveNote(message, readVault(), channel, explicit ? bindingId : undefined);
-      answer = saved.reply;
-      if (explicit && saved.file) answer += '\n保存位置：' + folder + '/' + path.basename(path.dirname(saved.file));
-      const notified = new Set();
-      for (const item of saved.entries ?? [saved]) {
-        if (item.title) emit('saved', { title: item.title, file: item.file });
-        if (!item.clip) continue;
-        try {
-          queueClip(item.clip, message, !notified.has(item.clip.plugin));
-          notified.add(item.clip.plugin);
-        } catch (error) {
-          log('出错', '未能排队：' + item.title + ' ' + error.message);
-          answer += '\n⚠️ 未能开始抓取：' + item.title;
-        }
+    const saved = await saveNote(message, readVault(), channel, explicit ? bindingId : undefined);
+    let answer = saved.reply;
+    if (explicit && saved.file) answer += '\n保存位置：' + folder + '/' + path.basename(path.dirname(saved.file));
+    const notified = new Set();
+    for (const item of saved.entries ?? [saved]) {
+      if (item.clip) {
+        queueClip(item.clip, message, !notified.has(item.clip.plugin));
+        notified.add(item.clip.plugin);
       }
-    } catch (error) {
-      log('出错', '保存消息失败：' + (error.stack ?? error.message));
-      answer = '⚠️ 没有保存：' + error.message;
-      status(folder + ' 收到的内容没有保存：' + error.message, 'error');
+      if (item.title) emit('saved', { title: item.title, file: item.file });
     }
     markSeen(message.id);
 
@@ -158,12 +152,17 @@ export function createBot({ channel, userId, botId, sendText, sendImage, publish
   function readSeen() {
     try { return JSON.parse(fs.readFileSync(seenFile, 'utf8')); } catch { return []; }
   }
+  function wasSeen(id) {
+    const seen = readSeen();
+    return seen.includes(id) || seen.includes(bindingId + ':' + id);
+  }
 
   function markSeen(id) {
     const seen = readSeen().filter(value => value !== id);
     // 旧记录只有消息编号，新记录按绑定区分，换账号后编号相同也能正常接收。
     seen.push(bindingId + ':' + id);
-    fs.writeFileSync(seenFile, JSON.stringify(seen.slice(-2000)));
+    fs.writeFileSync(seenFile + '.tmp', JSON.stringify(seen.slice(-2000)), { flush: true });
+    fs.renameSync(seenFile + '.tmp', seenFile);
   }
 
   function settings() {
@@ -395,16 +394,75 @@ export function createBot({ channel, userId, botId, sendText, sendImage, publish
     }
   }
 
+  // 回调返回前先同步提交 SQLite。只有真正归档或指令完成后才移出队列。
+  function enqueue(message) {
+    if (closed || !message?.direct || message.sender !== userId || message.botId !== botId ||
+        !message.id || wasSeen(message.id)) return pending;
+    if (!inbox.add({ ...message, time: message.time || Date.now() }, settings().Vault)) return pending;
+    return schedule(message.id, message);
+  }
+
+  async function deliver(id, live) {
+    if (closed) return;
+    if (wasSeen(id)) return inbox.done(id);
+    const entry = inbox.read(id);
+    if (!entry) return;
+    const { message, vault } = entry;
+    if (message.id !== id || !message.direct || message.sender !== userId || message.botId !== botId)
+      throw new Error('绑定不符');
+    // 优先缓存短效下载链接对应的文件，避免排队、重启或笔记库暂不可写时重复下载。
+    for (const [index, item] of message.items.entries()) {
+      if (!['file', 'image', 'video', 'voice'].includes(item.type)) continue;
+      const cached = inbox.cached(id, index);
+      if (cached) item.name ||= cached.name;
+      else {
+        const data = live?.items[index]?.load ? await live.items[index].load() : await loadMedia(item.ref);
+        if (closed) return;
+        const bytes = Buffer.isBuffer(data) ? data : data.buffer;
+        if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error('附件为空');
+        item.name ||= data.filename;
+        inbox.saveMedia(id, index, bytes, item.name);
+      }
+      item.load = () => inbox.media(id, index);
+    }
+    if (vault && settings().Vault !== vault) throw new Error('笔记库已切换');
+    await receive(message);
+    if (!closed) inbox.done(id);
+  }
+
+  function schedule(id, live, attempt = 0) {
+    if (closed || scheduled.has(id) || retries.has(id)) return pending;
+    scheduled.add(id);
+    pending = pending.then(() => deliver(id, live)).catch(async () => {
+      if (closed) return;
+      const hint = '消息已保留在本机待处理队列，请检查笔记库、磁盘空间或附件下载权限。';
+      status(folder + ' ' + hint, 'error');
+      log('待处理', hint);
+      if (!attempt && live) await reply(live, '⚠️ ' + hint);
+      if (closed || attempt >= 3) return;
+      const retry = setTimeout(() => {
+        retries.delete(id);
+        schedule(id, live, attempt + 1);
+      }, [10000, 60000, 300000][attempt]);
+      retries.set(id, retry.unref());
+    }).finally(() => scheduled.delete(id));
+    return pending;
+  }
+  function recover() {
+    if (!closed) for (const id of inbox.ids()) schedule(id);
+    return pending;
+  }
+  if (!deferRecovery) recover();
   return {
-    handle(message) {
-      const task = pending.then(() => receive(message));
-      pending = task.catch(error => log('出错', error.message));
-      return pending;
-    },
+    handle: enqueue,
+    recover,
     check,
     close() {
+      if (closed) return;
       closed = true;
       clearInterval(timer);
+      for (const retry of retries.values()) clearTimeout(retry);
+      inbox.close();
       for (const id of logins.keys()) {
         try { endLogin(id); writeLoginInput(id, 'cancel'); } catch { /* 浏览器可能已经退出 */ }
       }

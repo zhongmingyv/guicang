@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "归仓 · 思源笔记",
+  "version": "1.0.0",
+  "description": "将已授权的思源笔记文档与附件按目录保存到本地笔记库。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAue+lUPuHeTu+G65xde5Q7OlG4WlUmCq9N0LfZQjaUkM6ugXRcXXY3qNbJS+BM/oddN41vNZGb4h75TSlI5D3LLFxKAXCuncxkIj2NZpteSFcnZHMVzLwaLpkVg9nd4BAj0TGS2Z7MOEM3DzWPaECBoNrUvQgwKyYwOYOXWmXEKlPGslLh1hjQSnCdEO/PUzMdo0buT26odUrFuStfTcntOeEnnT78lHdmeNBjPuz1gKA95qEjc/P4++Hat+PRK4xR6pJ8gtwV9j5e9ICNehGBt8rTguEE2RaRcxNfnQ2IH6HPQEGVBWxdRrdHP01xA5Rh9XiFe5TWAbmw7Y+a4igaQIDAQAB",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "归档思源笔记文档",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

@@ -29,6 +29,7 @@ export const FOLDER = 'ClawBot';
 let account = null;
 let binding = null; // 正在进行的扫码绑定：{ cancelled, pin }
 let receiving = null; // 正在收消息时为 AbortController
+let inboxKey;
 
 function emit(event, data = {}) {
   process.stdout.write(JSON.stringify({ event, ...data }) + '\n');
@@ -154,13 +155,15 @@ export function fromWeChat(message, botId) {
     const type = { 2: 'image', 3: 'voice', 4: 'file', 5: 'video' }[item.type];
     if (!type || item.unsupported_item) return { type: 'unsupported', text: item.unsupported_item?.text };
     const holder = item[type + '_item'] ?? {};
-    return { type, quote, name: holder.file_name, text: holder.text,
-      load: () => download(holder.media, holder, { 2: '图片', 3: '语音', 4: '文件', 5: '视频' }[item.type]) };
+    const ref = { media: holder.media, aeskey: holder.aeskey, kind: { 2: '图片', 3: '语音', 4: '文件', 5: '视频' }[item.type] };
+    return { type, quote, name: holder.file_name, text: holder.text, ref, load: () => loadMedia(ref) };
   });
   return { id: messageId(message), sender: message.from_user_id, botId: message.to_user_id || botId,
     direct: !message.group_id && !message.chatroom_id && !message.room_id && message.message_type !== 2,
     time: message.create_time_ms, context: message.context_token, items };
 }
+
+function loadMedia(ref) { return download(ref.media, ref, ref.kind); }
 
 export function saveMessage(message, vault) {
   return saveNote(fromWeChat(message), vault, 'clawbot');
@@ -183,6 +186,7 @@ async function startReceiving() {
     return;
   }
   const bot = service = createBot({ channel: 'clawbot', userId: current.userId, botId: current.botId,
+    loadMedia, inboxKey: inboxKey || current.token,
     publish: emit, sendText: (target, text) => reply(current, target, text),
     sendImage: (target, file) => sendImage(current, target, file) });
   status(connectedText(), 'success');
@@ -221,11 +225,22 @@ async function startReceiving() {
     if (failures >= 3) status(connectedText(), 'success');
     failures = 0;
     if (data.longpolling_timeout_ms) timeoutMs = data.longpolling_timeout_ms;
-    if (data.get_updates_buf) { cursor = data.get_updates_buf; fs.writeFileSync(cursorFile, cursor); }
-    for (const message of data.msgs ?? []) {
-      if (controller.signal.aborted) return;
-      if (message.message_type === 2) continue; // 机器人自己发出的消息
-      await bot.handle(fromWeChat(message, current.botId));
+    // 同一批消息全部落盘后才能推进游标。部分写入时重拉，由收件箱按消息号去重。
+    if (controller.signal.aborted) return;
+    try {
+      const work = [];
+      for (const message of data.msgs ?? []) {
+        if (message.message_type !== 2) work.push(bot.handle(fromWeChat(message, current.botId)));
+      }
+      if (data.get_updates_buf) {
+        fs.writeFileSync(cursorFile + '.tmp', data.get_updates_buf, { flush: true });
+        fs.renameSync(cursorFile + '.tmp', cursorFile);
+        cursor = data.get_updates_buf;
+      }
+      await Promise.all(work);
+    } catch {
+      status('ClawBot 待处理队列写入失败，正在重试，请检查磁盘空间。', 'error');
+      await sleep(5000);
     }
   }
 }
@@ -335,13 +350,17 @@ function unbind() {
 function main() {
   fs.mkdirSync(stateDir, { recursive: true });
   try { account = JSON.parse(fs.readFileSync(accountFile, 'utf8')); } catch { account = null; }
-  if (account?.token) startReceiving();
-  else { account = null; emit('unbound', { text: '' }); }
+  function start() {
+    if (account?.token) startReceiving();
+    else { account = null; emit('unbound', { text: '' }); }
+  }
+  if (!process.argv.includes('--desktop')) start();
   const input = readline.createInterface({ input: process.stdin });
   input.on('line', line => {
     let command;
     try { command = JSON.parse(line); } catch { return; }
-    if (command.cmd === 'bind') bind();
+    if (command.cmd === 'init' && !inboxKey && command.value) { inboxKey = command.value; start(); }
+    else if (command.cmd === 'bind') bind();
     else if (command.cmd === 'pin' && binding && /^\d{1,10}$/.test(String(command.value))) binding.pin = String(command.value);
     else if (command.cmd === 'cancel' && binding) binding.cancelled = true;
     else if (command.cmd === 'unbind') unbind();

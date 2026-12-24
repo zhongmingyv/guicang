@@ -31,7 +31,8 @@ function incoming(client, appId, msg) {
     if (!resource.fileKey || resource.type === 'sticker') continue;
     const type = resource.type === 'audio' ? 'voice' : resource.type;
     if (!['image', 'file', 'voice', 'video'].includes(type)) continue;
-    items.push({ type, name: resource.fileName, extension: '.opus', load: () => download(client, msg.messageId, resource) });
+    items.push({ type, name: resource.fileName, extension: '.opus',
+      ref: { messageId: msg.messageId, fileKey: resource.fileKey, type: resource.type } });
   }
   return { id: msg.messageId, time: msg.createTime, sender: msg.senderId, botId: appId,
     direct: true, context: msg.chatId, items };
@@ -57,6 +58,7 @@ export function createTransport({ appId, appSecret, userId }, makeClient = creat
     logger: { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} } });
   let menu, closed = false, retry;
   return {
+    loadMedia: ref => download(client, ref.messageId, ref),
     async connect(receive, status) {
       client.on('message', msg => {
         const message = incoming(client, appId, msg);

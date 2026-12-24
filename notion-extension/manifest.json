@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "归仓 · Notion",
+  "version": "1.0.0",
+  "description": "将已授权的Notion文档与附件按目录保存到本地笔记库。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt7HFDuuLoqoJzTCHl92wi2My5vob90c7gYPFg3EOH+0K092btbURDmF4cAkxkXxN4pLduQ4XuSlB96mM9LeOhhhSu3Vw8nIpgTFJxVxVgw/27+J1xgHvvNH0DiCIvJP5GXK3RAyIys1nEWB8XMofQEAT1VO5KFQytjuOppBqfH2BAevtW5bcZ/x/WEYRdkXBBnmJfhpEnErQqKVnmtWG1ZnMCfjBOIQu5oPGDS5Dgf+w54pXQgTc3mk0FuL/0ZwOgmc1bJ9qHVxVzsihZ+1VTgkRl0WA3l++gw4zoBednGuQczaiQyX3MG7duwgR0a4IezjNXL1yht67n3zSyTlozQIDAQAB",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://api.notion.com/*",
+    "https://*.notion.so/*",
+    "https://*.notion-static.com/*",
+    "https://*.notionusercontent.com/*",
+    "https://*.notion.site/*",
+    "https://s3.us-west-2.amazonaws.com/*",
+    "https://prod-files-secure.s3.us-west-2.amazonaws.com/*",
+    "https://prod-files.s3.us-west-2.amazonaws.com/*",
+    "https://secure.notion-static.com.s3.us-west-2.amazonaws.com/*"
+  ],
+  "action": {
+    "default_title": "归档Notion文档",
+    "default_popup": "launch.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

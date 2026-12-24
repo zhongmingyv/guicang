@@ -17,7 +17,7 @@ function shorten(value, length) {
 function plainBody(body, props) {
   // 对应 archive.mjs 和 clawbot.mjs 的笔记模板，去掉重复的标题、来源和抓全文前的转发卡片。
   let text = body.replace(/\r\n?/g, '\n').trim();
-  if (props.clip_plugin) text = text.split(/\n---\n+## (?:ClawBot|飞书|钉钉) 收到的消息\n/)[0];
+  if (props.clip_plugin) text = text.split(/\n---\n+## (?:ClawBot|飞书|钉钉|QQ|企业微信) 收到的消息\n/)[0];
   text = text.replace(/^# [^\n]*(?:\n+|$)/, '')
     .replace(/^收到时间：\d{4}-\d\d-\d\d \d\d:\d\d(?:\n+|$)/, '')
     .replace(/^\[打开原文\]\([^\n]*\)(?:\n+|$)/, '')
@@ -44,7 +44,8 @@ async function readNote(file, scope) {
   const archived = id && plugin === parts[0] && (parts[1] === '收藏' || /^账号-[0-9a-f]{12}$/.test(parts[1]));
   const heading = /^#\s+([^\r\n]+)/.exec(body.trim());
   const title = props.title || heading?.[1].trim() || path.parse(file).name;
-  const url = [props.source, props.source_url, props.url].find(value => /^https?:\/\/[^\s<>]+$/i.test(value)) || '';
+  const url = [props.source, props.source_url, props.url].find(value => /^https?:\/\/[^\s<>]+$/i.test(value) ||
+    (props.source_key === 'siyuan' && /^siyuan:\/\/blocks\/\d{14}-[a-z0-9]{7}$/.test(value))) || '';
   if (archived) return { file, source: plugin, id, title, url, body: plainBody(body, props), date: Date.parse(props.archived) || 0 };
   // 手写笔记保留正文排版，不套用归仓的模板清理规则。
   const content = heading && heading[1].trim() === title ? body.trim().slice(heading[0].length).trim() : body.trim();

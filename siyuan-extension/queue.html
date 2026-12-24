@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>归仓</title>
+<link rel="stylesheet" href="queue.css">
+<main>
+  <header>
+    <div>
+      <h1 id="heading">归仓</h1>
+      <p id="intro">自动打开你的收藏页，将尚未归档的笔记和附件写入笔记库。</p>
+    </div>
+    <a id="site-link" class="secondary" target="_blank" rel="noreferrer">打开网站 ↗</a>
+  </header>
+  <section class="work" aria-label="归档队列">
+    <p id="connection" aria-live="polite">正在连接笔记库…</p>
+    <fieldset id="options" hidden><legend>保存内容</legend></fieldset>
+    <div class="toolbar">
+      <button id="sync">同步收藏</button>
+      <button id="favorites-link" class="secondary" disabled>查看收藏页</button>
+      <button id="stop" class="secondary" hidden>暂停</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+    <div class="schedule">
+      <label><input id="schedule" type="checkbox" disabled> 每 10 分钟自动同步</label>
+      <p id="schedule-status">浏览器和归仓运行时检查，收藏页会保留。</p>
+    </div>
+    <details id="manual">
+      <summary>从已打开的页面手动归档</summary>
+      <label class="source" for="source"><span id="site-label">标签页</span>
+        <select id="source"><option value="">正在查找已打开的页面</option></select>
+      </label>
+      <div class="toolbar">
+        <button id="scan" class="secondary">读取当前页</button>
+        <button id="all" class="secondary" disabled>全选 / 取消</button>
+        <button id="start" disabled>归档选中</button>
+      </div>
+    </details>
+    <ul id="items"></ul>
+  </section>
+</main>
+<script type="module" src="queue.js"></script>
+</html>
