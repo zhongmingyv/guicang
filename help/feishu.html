@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>绑定飞书机器人 · 归仓</title>
+  <link rel="icon" href="../guicang.ico">
+  <link rel="stylesheet" href="binding.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="../guicang.ico" alt=""><strong>归仓</strong><span>机器人绑定指南</span></div>
+  </header>
+  <div class="layout">
+    <aside>
+      <nav aria-label="选择机器人">
+        <a href="clawbot.html"><img src="../logos/clawbot.png" alt="">微信 ClawBot</a>
+        <a href="feishu.html" aria-current="page"><img src="../logos/feishu.png" alt="">飞书</a>
+        <a href="dingtalk.html"><img src="../logos/dingtalk.png" alt="">钉钉</a>
+        <a href="qqbot.html"><img src="../logos/qqbot.png" alt="">QQ</a>
+        <a href="wecom.html"><img src="../logos/wecom.png" alt="">企业微信</a>
+      </nav>
+      <p><strong>配对码有效期 10 分钟</strong>过期后重新点「连接并生成配对码」。应用密钥只填在归仓里，配对指令只发给自己的机器人。</p>
+    </aside>
+    <main>
+      <div class="title">
+        <h1>绑定飞书机器人</h1>
+        <a class="console" href="https://open.feishu.cn/app" target="_blank" rel="noopener noreferrer">打开飞书开发者后台 ↗</a>
+      </div>
+      <p class="intro">先在飞书创建机器人，再让归仓建立长连接。配置事件和发布版本时，请保持归仓的绑定窗口开启。</p>
+      <ol>
+        <li>
+          <h2>选对组织，创建自建应用</h2>
+          <p>进入飞书开发者后台，确认右上角的组织。创建<strong>企业自建应用</strong>，名称可填「归仓」，在「添加应用能力」中添加<strong>机器人</strong>。</p>
+        </li>
+        <li>
+          <h2>开通三项权限</h2>
+          <p>在「权限管理」里按下列标识搜索并开通应用权限。</p>
+          <ul><li>接收用户的单聊消息 <code>im:message.p2p_msg:readonly</code></li><li>以应用身份发消息 <code>im:message:send_as_bot</code></li><li>获取与上传图片或文件 <code>im:resource</code></li></ul>
+        </li>
+        <li>
+          <h2>先连接归仓</h2>
+          <p>在「凭证与基础信息」里找到 <strong>App ID</strong> 和 <strong>App Secret</strong>，分别填入归仓的飞书绑定窗口。点<strong>连接并生成配对码</strong>，等归仓显示已连接。</p>
+        </li>
+        <li>
+          <h2>订阅收消息事件和卡片回调</h2>
+          <p>在飞书「事件与回调」的事件配置中选<strong>长连接</strong>，保存并添加「接收消息」<code>im.message.receive_v1</code>。如需点卡片按钮，在回调配置中也选长连接，添加「卡片回传交互」<code>card.action.trigger</code>。</p>
+        </li>
+        <li>
+          <h2>发布后私聊配对</h2>
+          <p>进入「版本管理与发布」创建版本，将可用范围设为本人，发布并等版本生效。回归仓点<strong>复制配对指令</strong>，在同一组织的飞书里搜索机器人，用本人账号私聊发送完整指令。</p>
+        </li>
+      </ol>
+      <section class="check">
+        <h2>验证绑定</h2>
+        <p>收到「归仓已验证私聊身份」后，单独发送 <code>查</code>。收到查询用法提示，就说明收发正常。</p>
+      </section>
+      <details>
+        <summary>飞书提示没有建立长连接？</summary>
+        <p>先在归仓点「连接并生成配对码」。确认 App ID 和 App Secret 属于同一组织的同一应用，等归仓显示已连接后再回飞书保存。</p>
+      </details>
+      <details>
+        <summary>能收到消息，但点卡片没有反应？</summary>
+        <p>请检查回调配置中的卡片回传交互是否已生效。也可以在私聊里回复列表前的数字来选择笔记。</p>
+      </details>
+      <footer><a href="https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-" target="_blank" rel="noopener noreferrer">飞书长连接配置说明 ↗</a></footer>
+    </main>
+  </div>
+</body>
+</html>

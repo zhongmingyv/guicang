@@ -6,14 +6,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { desktop } from './desktop-platform.mjs';
 import { createBot } from './bot-core.mjs';
 import { saveNote } from './bot-notes.mjs';
 export * from './bot-notes.mjs';
 export { channelsReply, shouldCheckLogin, clipAfterLogin } from './bot-core.mjs';
 
 
-const root = path.dirname(fileURLToPath(import.meta.url));
-const stateDir = path.join(root, 'state', 'clawbot');
+const stateDir = path.join(desktop.stateDirectory, 'clawbot');
 const accountFile = path.join(stateDir, 'account.json');
 const cursorFile = path.join(stateDir, 'cursor.txt');
 

@@ -88,7 +88,13 @@ async function readArchive(root, filename, plugins, archiveRoot) {
     const stat = await handle.stat();
     const tail = Buffer.alloc(Math.min(stat.size, 131072));
     const written = await handle.read(tail, 0, tail.length, stat.size - tail.length);
-    const body = tail.toString('utf8', 0, written.bytesRead);
+    let body = tail.toString('utf8', 0, written.bytesRead);
+    // 补识别文字可能把原来的附件区挤出末尾 128 KiB。重建索引时回读归仓生成的正文。
+    if (stat.size > tail.length && body.includes('<!-- /guicang-ocr -->')) {
+      const original = Buffer.alloc(Math.min(stat.size, 2 * 1024 * 1024));
+      const read = await handle.read(original, 0, original.length, 0);
+      body = original.toString('utf8', 0, read.bytesRead).split('<!-- guicang-ocr:v1:', 1)[0];
+    }
     const media = [];
     const prefix = '附件/';
     // 附件引用有两种写法：旧笔记的 ![[路径]] 和现在的标准 Markdown ![](编码后的路径)。

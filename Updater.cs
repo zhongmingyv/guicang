@@ -27,19 +27,12 @@ namespace EdgeObsidian
     {
         // 发布新版本时只改这里（release.ps1 从这一行读取版本号）。
         internal const string Current = "1.0.6";
-        internal const string Manifest = "https://echoshorts.win/guicang/update.json";
         private const string AllowedPrefix = "https://echoshorts.win/guicang/";
 
         static Updater()
         {
             // .NET Framework 4 默认不启用 TLS 1.2。
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
-        }
-
-        // 由安装程序安装的副本旁边有卸载程序；开发目录里运行时不自动升级。
-        internal static bool Installed(string root)
-        {
-            return File.Exists(Path.Combine(root, "unins000.exe"));
         }
 
         internal static bool Newer(string candidate)
@@ -49,14 +42,14 @@ namespace EdgeObsidian
         }
 
         // 在后台线程调用。
-        internal static UpdateInfo Check()
+        internal static UpdateInfo Check(IUpdatePlatform updates)
         {
             using (var client = new WebClient { Encoding = Encoding.UTF8 })
             {
                 client.Headers[HttpRequestHeader.UserAgent] = "Guicang/" + Current;
                 client.Headers[HttpRequestHeader.CacheControl] = "no-cache";
                 // 加时间参数绕过 CDN 缓存，避免发布后很久才看到新版本。
-                var json = client.DownloadString(Manifest + "?t=" + DateTime.UtcNow.Ticks);
+                var json = client.DownloadString(updates.Manifest + "?t=" + DateTime.UtcNow.Ticks);
                 var data = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
                 if (data == null) throw new InvalidDataException("升级信息格式不正确。");
                 var info = new UpdateInfo {
@@ -66,7 +59,7 @@ namespace EdgeObsidian
                 object size;
                 if (data.TryGetValue("size", out size) && size != null) Int64.TryParse(size.ToString(), out info.Size);
                 if (!Newer(info.Version)) return null;
-                if (!info.Url.StartsWith(AllowedPrefix, StringComparison.OrdinalIgnoreCase) || !info.Url.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                if (!info.Url.StartsWith(AllowedPrefix, StringComparison.OrdinalIgnoreCase) || !info.Url.EndsWith(updates.PackageExtension, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("升级包地址不正确。");
                 if (info.Sha256.Length != 64) throw new InvalidDataException("升级信息缺少校验值。");
                 return info;
@@ -74,11 +67,11 @@ namespace EdgeObsidian
         }
 
         // 下载到临时目录并校验；返回安装包路径。在后台线程调用。
-        internal static string Download(UpdateInfo info, Action<int> progress)
+        internal static string Download(IUpdatePlatform updates, UpdateInfo info, Action<int> progress)
         {
             var directory = Path.Combine(Path.GetTempPath(), "guicang-update");
             Directory.CreateDirectory(directory);
-            var file = Path.Combine(directory, "guicang-setup-" + info.Version + ".exe");
+            var file = Path.Combine(directory, "guicang-setup-" + info.Version + updates.PackageExtension);
             if (File.Exists(file) && Hash(file) == info.Sha256) return file;
             var partial = file + ".part";
             var request = (HttpWebRequest)WebRequest.Create(info.Url);
@@ -127,12 +120,12 @@ namespace EdgeObsidian
         }
 
         // 记录上次检查时间，保存在 state/update-check.txt（与 settings.json 分开，归档服务不会改写它）。
-        internal static DateTime LastCheck(string root)
+        internal static DateTime LastCheck(string stateDirectory)
         {
             try
             {
                 DateTime value;
-                var file = Path.Combine(root, "state", "update-check.txt");
+                var file = Path.Combine(stateDirectory, "update-check.txt");
                 if (File.Exists(file) && DateTime.TryParse(File.ReadAllText(file).Trim(), null,
                     System.Globalization.DateTimeStyles.RoundtripKind, out value)) return value;
             }
@@ -140,12 +133,12 @@ namespace EdgeObsidian
             return DateTime.MinValue;
         }
 
-        internal static void MarkChecked(string root)
+        internal static void MarkChecked(string stateDirectory)
         {
             try
             {
-                Directory.CreateDirectory(Path.Combine(root, "state"));
-                File.WriteAllText(Path.Combine(root, "state", "update-check.txt"), DateTime.UtcNow.ToString("o"));
+                Directory.CreateDirectory(stateDirectory);
+                File.WriteAllText(Path.Combine(stateDirectory, "update-check.txt"), DateTime.UtcNow.ToString("o"));
             }
             catch (Exception) { /* 下次再记 */ }
         }

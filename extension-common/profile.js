@@ -67,10 +67,10 @@ export function stop(message) {
   return Object.assign(new Error(message), { stop: true });
 }
 
-async function session(site, name, { page, paused, delay }) {
+async function session(site, name, { page, paused, delay, startupTab }) {
   const current = await chrome.tabs.getCurrent();
   const tabs = await chrome.tabs.query({ url: site + '/*', windowId: current?.windowId });
-  const tab = tabs[0] || await chrome.tabs.create({ url: site + '/', active: false, windowId: current?.windowId });
+  const tab = startupTab || tabs[0] || await chrome.tabs.create({ url: site + '/', active: false, windowId: current?.windowId });
   for (let n = 0; n < 30 && !paused(); n++) {
     const state = await chrome.tabs.get(tab.id).catch(() => null);
     if (!state) throw stop(name + '标签页已关闭。');
@@ -79,7 +79,7 @@ async function session(site, name, { page, paused, delay }) {
       const result = await page(tab.id, { type: 'session' }).catch(() => null);
       if (result?.error) throw stop(result.error);
       if (result?.uid) {
-        await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: state.url } });
+        if (!startupTab) await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: state.url } });
         return { tabId: tab.id, login: result.uid };
       }
       if (result?.login === false) break;
@@ -165,7 +165,8 @@ export async function profilePlatform(options) {
   const { selection, notice } = await sourcePicker(options);
   async function collect(context) {
     const { status, paused, delay, page } = context;
-    const { mode, id } = selection();
+    // 启动采集只允许当前登录账号的收藏，不沿用或更改手动选择的来源和账号。
+    const { mode, id } = context.startupTab ? { mode: 'favorites' } : selection();
     notice.textContent = '';
     if (mode === 'public' && !id) throw new Error('请输入有效的' + account + '或数字主页链接。');
     const entries = new Map();

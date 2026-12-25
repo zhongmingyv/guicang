@@ -146,6 +146,7 @@ function log(directory, text) {
 
 export class LoginRun {
   constructor(session, directory, request) {
+    this.session = session;
     this.browser = session.browser;
     this.send = session.send;
     this.listen = session.listen;
@@ -155,7 +156,7 @@ export class LoginRun {
     this.request = request;
     this.platform = LOGINS[request.plugin];
     this.sequence = 0;
-    this.moved = new Set();
+    this.targets = new Set();
   }
 
   log(text) { log(this.directory, (this.platform?.name ?? this.request.plugin) + '：' + text); }
@@ -188,10 +189,16 @@ export class LoginRun {
 
   // 把窗口移到屏幕外：用户不会看到，而且和最小化不同，页面照常绘制，可以截图。
   async hide(targetId) {
-    if (this.moved.has(targetId)) return;
-    this.moved.add(targetId);
+    if (this.targets.has(targetId)) return;
+    this.targets.add(targetId);
     try {
-      const { windowId } = await this.send('Browser.getWindowForTarget', { targetId });
+      // setWindowBounds 移动的是整个窗口。弹窗被浏览器开成普通标签时，不能把用户的页面一起移走。
+      const windowFor = id => this.send('Browser.getWindowForTarget', { targetId: id }, undefined, 1500);
+      const { windowId } = await windowFor(targetId);
+      const { targetInfos } = await this.send('Target.getTargets');
+      const others = targetInfos.filter(t => t.type === 'page' && !this.targets.has(t.targetId));
+      const windows = await Promise.all(others.map(t => windowFor(t.targetId)));
+      if (windows.some(other => other.windowId === windowId)) return;
       await this.send('Browser.setWindowBounds', { windowId, bounds: OFFSCREEN });
     } catch (error) { this.log("没能把登录窗口移到屏幕外：" + error.message); }
   }
@@ -206,6 +213,7 @@ export class LoginRun {
 
   async open() {
     this.initial = new Set((await this.send('Target.getTargets')).targetInfos.map(target => target.targetId));
+    this.session.loginTargets = this.targets;
     const { targetId } = await this.send('Target.createTarget', { url: 'about:blank', newWindow: true, background: true });
     this.targetId = targetId;
     await this.hide(targetId);
@@ -241,16 +249,22 @@ export class LoginRun {
 
   async close() {
     this.unlisten?.();
-    for (const target of await this.related().catch(() => [])) await this.send('Target.closeTarget', { targetId: target.targetId }).catch(() => {});
-    if (this.targetId) await this.send('Target.closeTarget', { targetId: this.targetId }).catch(() => {});
+    try {
+      if (!this.targetId) return;
+      for (const target of await this.related().catch(() => [])) await this.send('Target.closeTarget', { targetId: target.targetId }).catch(() => {});
+      await this.send('Target.closeTarget', { targetId: this.targetId }).catch(() => {});
+    } finally {
+      if (this.session.loginTargets === this.targets) delete this.session.loginTargets;
+    }
   }
 
-  // 登录页弹出的窗口（如微信授权登录）。有的平台用 noopener 打开、看不出是谁打开的，
-  // 所以登录开始后新出现的微信授权页（weixin.qq.com）也算；用户自己开的其他标签页不会被动到。
+  // 没有 opener 的弹窗只匹配微信授权地址，文件传输助手和公众号文章也在 weixin.qq.com 下。
   async related() {
+    if (!this.targetId) return [];
     const { targetInfos } = await this.send('Target.getTargets');
     return targetInfos.filter(target => target.type === 'page' && target.targetId !== this.targetId &&
-      (target.openerId === this.targetId || (!this.initial?.has(target.targetId) && /^https:\/\/[\w.-]*weixin\.qq\.com\//.test(target.url))));
+      (target.openerId === this.targetId || (!target.openerId && !this.initial.has(target.targetId) &&
+        /^https:\/\/open\.weixin\.qq\.com\/connect\/(?:qrconnect|oauth2\/authorize)(?:[/?#]|$)/i.test(target.url))));
   }
 
   // 依次在：弹出窗口、主页面、它们的 iframe 中找二维码。返回找到它的会话，以及截图用的页面会话和偏移。

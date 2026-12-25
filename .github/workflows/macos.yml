@@ -1,0 +1,53 @@
+name: macOS 内测构建
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, main]
+    paths:
+      - 'macos/**'
+      - '.github/workflows/macos.yml'
+      - '*.mjs'
+      - 'package*.json'
+      - 'extension-common/**'
+      - '*-extension/**'
+      - 'help/**'
+      - 'logos/**'
+      - 'guicang.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guicang-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.x'
+          cache: npm
+      - name: 安装锁定依赖并验证共享后台
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          node --test tests/*.test.mjs macos/checks/*.test.mjs
+      - name: 编译 SwiftUI 和 Vision，测试本机接口
+        run: |
+          swift --version
+          swift test --package-path macos
+      - name: 生成内测 DMG 并检查应用包
+        run: bash macos/scripts/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Guicang-macOS-arm64-test
+          path: dist/Guicang-macOS-arm64-test.dmg
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

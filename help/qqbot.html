@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>绑定 QQ 机器人 · 归仓</title>
+  <link rel="icon" href="../guicang.ico">
+  <link rel="stylesheet" href="binding.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="../guicang.ico" alt=""><strong>归仓</strong><span>机器人绑定指南</span></div>
+  </header>
+  <div class="layout">
+    <aside>
+      <nav aria-label="选择机器人">
+        <a href="clawbot.html"><img src="../logos/clawbot.png" alt="">微信 ClawBot</a>
+        <a href="feishu.html"><img src="../logos/feishu.png" alt="">飞书</a>
+        <a href="dingtalk.html"><img src="../logos/dingtalk.png" alt="">钉钉</a>
+        <a href="qqbot.html" aria-current="page"><img src="../logos/qqbot.png" alt="">QQ</a>
+        <a href="wecom.html"><img src="../logos/wecom.png" alt="">企业微信</a>
+      </nav>
+      <p><strong>配对码有效期 10 分钟</strong>过期后重新点「连接并生成配对码」。应用密钥只填在归仓里，配对指令只发给自己的机器人。</p>
+    </aside>
+    <main>
+      <div class="title">
+        <h1>绑定 QQ 机器人</h1>
+        <a class="console" href="https://q.qq.com/" target="_blank" rel="noopener noreferrer">打开 QQ 开放平台 ↗</a>
+      </div>
+      <p class="intro">准备好手机 QQ。归仓使用 QQ 机器人的单聊能力，通过 WebSocket 长连接接收消息。</p>
+      <ol>
+        <li>
+          <h2>创建或选择 QQ 机器人</h2>
+          <p>登录 QQ 开放平台，在「我的机器人」中选择已有机器人，或按提示创建一个支持<strong>单聊</strong>的机器人。记下机器人昵称，稍后用来确认聊天对象。</p>
+        </li>
+        <li>
+          <h2>找到手动连接参数</h2>
+          <p>进入机器人的管理页面，确认本人 QQ 可以和它单聊。展开<strong>手动连接参数</strong>或应用凭据，找到 <strong>AppID</strong> 和 <strong>AppSecret</strong>。如页面提供接入方式选择，请使用 WebSocket 长连接。</p>
+        </li>
+        <li>
+          <h2>在归仓建立连接</h2>
+          <p>把 AppID 填入 <strong>App ID</strong>，把 AppSecret 填入 <strong>App Secret</strong>。点<strong>连接并生成配对码</strong>，看到已连接提示后点<strong>复制配对指令</strong>。</p>
+        </li>
+        <li>
+          <h2>打开手机 QQ 私聊</h2>
+          <p>从开放平台提供的机器人入口或二维码进入会话，核对昵称。用本人 QQ 单独发送完整配对指令。群聊里的消息不会用于配对。</p>
+        </li>
+      </ol>
+      <section class="check">
+        <h2>验证绑定</h2>
+        <p>收到「归仓已验证私聊身份」后，单独发送 <code>查</code>。收到查询用法提示，就说明收发正常。</p>
+      </section>
+      <details>
+        <summary>手机 QQ 搜不到机器人？</summary>
+        <p>先从开放平台的机器人详情页找添加入口或二维码。若机器人处于测试阶段，检查本人 QQ 是否在允许使用的账号范围内。</p>
+      </details>
+      <details>
+        <summary>连接成功，发消息却没回复？</summary>
+        <p>确认发送给了对应的机器人，消息里只保留完整配对指令。检查是否已开通单聊收发能力。若密钥刚刚重置，请用新密钥重新连接。</p>
+      </details>
+      <footer><a href="https://github.com/tencent-connect/qqbot-nodejs/blob/main/README.zh-CN.md" target="_blank" rel="noopener noreferrer">QQ 官方机器人连接说明 ↗</a></footer>
+    </main>
+  </div>
+</body>
+</html>

@@ -3,16 +3,16 @@ import { readPost } from './capture.js';
 
 const site = 'https://tieba.baidu.com';
 
-async function collect({ status, paused, delay, page }) {
+async function collect({ status, paused, delay, page, startupTab }) {
   const queueTab = await chrome.tabs.getCurrent();
   const { favoritesPage } = await chrome.storage.session.get('favoritesPage');
-  let tab = favoritesPage ? await chrome.tabs.get(favoritesPage.id).catch(() => null) : null;
-  if (!tab?.url?.startsWith(site + '/'))
+  let tab = startupTab || (favoritesPage ? await chrome.tabs.get(favoritesPage.id).catch(() => null) : null);
+  if (!startupTab && !tab?.url?.startsWith(site + '/'))
     tab = await chrome.tabs.create({ url: site + '/', active: false, windowId: queueTab?.windowId });
-  else if (!tab.url.startsWith(site + '/home/main')) await chrome.tabs.update(tab.id, { url: site + '/' });
+  else if (!startupTab && !tab.url.startsWith(site + '/home/main')) await chrome.tabs.update(tab.id, { url: site + '/' });
   const entries = new Map();
   const verify = async () => {
-    await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+    if (!startupTab) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
     throw new Error('百度要求安全验证，请在贴吧标签页完成后再同步。');
   };
   const wait = async (action, done, attempts) => {
@@ -35,7 +35,7 @@ async function collect({ status, paused, delay, page }) {
     if (paused()) return { entries, complete: false };
     if (state?.login == null) throw new Error('没能读到贴吧的登录状态，请刷新贴吧页面或稍后再同步。');
     if (!state.login) {
-      await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+      if (!startupTab) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
       throw new Error('请先在当前浏览器登录百度贴吧，再点同步。');
     }
     if (!state.portrait && !state.collect) throw new Error('没有找到你的贴吧主页，请在贴吧标签页打开自己的个人主页后再同步。');
@@ -70,7 +70,7 @@ async function collect({ status, paused, delay, page }) {
     return { entries, complete };
   } finally {
     const current = await chrome.tabs.get(tab.id).catch(() => null);
-    if (current) await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: current.url } });
+    if (current && !startupTab) await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: current.url } });
   }
 }
 

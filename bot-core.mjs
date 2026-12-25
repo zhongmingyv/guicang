@@ -2,13 +2,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { desktop } from './desktop-platform.mjs';
 import { LOGINS } from './login.mjs';
 import { createSearch, commandText } from './bot-search.mjs';
 import { BOT_FOLDERS, parseShared, saveNote } from './bot-notes.mjs';
 import { openInbox } from './bot-inbox.mjs';
 
-const root = path.dirname(fileURLToPath(import.meta.url));
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
 export function channelsReply(result) {
@@ -38,10 +37,10 @@ export function clipAfterLogin(task, event) {
 }
 
 
-// 独立调用的测试进程共用临时密钥。桌面程序始终传入 Windows 用户保护的持久密钥。
+// 独立调用的测试进程共用临时密钥。桌面程序始终传入 操作系统保护的持久密钥。
 const temporaryKey = crypto.randomBytes(32);
 export function createBot({ channel, userId, botId, sendText, sendImage, loadMedia, inboxKey,
-  publish = () => {}, base = root, deferRecovery = false }) {
+  publish = () => {}, base = desktop.dataRoot, deferRecovery = false }) {
   if (!Object.hasOwn(BOT_FOLDERS, channel) || !userId || !botId) throw new Error('缺少绑定身份');
   const folder = BOT_FOLDERS[channel];
   const bindingId = crypto.createHash('sha256').update(JSON.stringify([channel, botId, userId])).digest('hex').slice(0, 24);

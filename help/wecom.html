@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>绑定企业微信机器人 · 归仓</title>
+  <link rel="icon" href="../guicang.ico">
+  <link rel="stylesheet" href="binding.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="../guicang.ico" alt=""><strong>归仓</strong><span>机器人绑定指南</span></div>
+  </header>
+  <div class="layout">
+    <aside>
+      <nav aria-label="选择机器人">
+        <a href="clawbot.html"><img src="../logos/clawbot.png" alt="">微信 ClawBot</a>
+        <a href="feishu.html"><img src="../logos/feishu.png" alt="">飞书</a>
+        <a href="dingtalk.html"><img src="../logos/dingtalk.png" alt="">钉钉</a>
+        <a href="qqbot.html"><img src="../logos/qqbot.png" alt="">QQ</a>
+        <a href="wecom.html" aria-current="page"><img src="../logos/wecom.png" alt="">企业微信</a>
+      </nav>
+      <p><strong>配对码有效期 10 分钟</strong>过期后重新点「连接并生成配对码」。应用密钥只填在归仓里，配对指令只发给自己的机器人。</p>
+    </aside>
+    <main>
+      <div class="title">
+        <h1>绑定企业微信机器人</h1>
+        <a class="console" href="https://work.weixin.qq.com/wework_admin/frame" target="_blank" rel="noopener noreferrer">打开企业微信管理后台 ↗</a>
+      </div>
+      <p class="intro">请选择支持 API 模式的智能机器人。个人微信里的 ClawBot 请使用微信指南。</p>
+      <ol>
+        <li>
+          <h2>选择企业，创建智能机器人</h2>
+          <p>在企业微信中切换到要使用的企业，找到<strong>智能机器人</strong>的创建入口。若没有创建权限，请联系企业管理员协助创建。</p>
+        </li>
+        <li>
+          <h2>启用 API 模式和长连接</h2>
+          <p>在机器人设置中选 <strong>API 模式</strong>，连接方式选<strong>长连接</strong>。将可用范围设为自己，保存配置。只提供群 Webhook 地址的机器人无法用于私聊配对。</p>
+        </li>
+        <li>
+          <h2>在归仓填写机器人凭据</h2>
+          <p>复制智能机器人的 <strong>Bot ID</strong> 和 <strong>Secret</strong> 到归仓的企业微信绑定窗口。点<strong>连接并生成配对码</strong>，等待已连接提示。</p>
+        </li>
+        <li>
+          <h2>在企业微信中私聊配对</h2>
+          <p>点<strong>复制配对指令</strong>。用同一企业中的本人账号打开这个智能机器人，单独发送完整指令，等待机器人确认。</p>
+        </li>
+      </ol>
+      <section class="check">
+        <h2>验证绑定</h2>
+        <p>收到「归仓已验证私聊身份」后，单独发送 <code>查</code>。收到查询用法提示，就说明收发正常。</p>
+      </section>
+      <details>
+        <summary>只有企业 ID、应用 ID 或 Webhook 地址？</summary>
+        <p>请回到智能机器人的 API 模式设置，查找 Bot ID 和 Secret。普通自建应用的凭据不能代替这组机器人凭据。</p>
+      </details>
+      <details>
+        <summary>已连接，但找不到机器人或无法配对？</summary>
+        <p>检查机器人可用范围是否包含当前账号，确认客户端与创建机器人时选择的企业一致。进入机器人私聊发送指令，群聊不会触发配对。</p>
+      </details>
+      <footer><a href="https://github.com/WecomTeam/aibot-node-sdk" target="_blank" rel="noopener noreferrer">企业微信智能机器人长连接说明 ↗</a></footer>
+    </main>
+  </div>
+</body>
+</html>

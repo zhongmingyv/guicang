@@ -22,7 +22,7 @@ namespace EdgeObsidian
                 return;
             }
             var vaultPath = Path.GetFullPath(settings.Vault);
-            var key = vaultPath.TrimEnd('\\');
+            var key = vaultPath.TrimEnd(Path.DirectorySeparatorChar);
             var previous = settings.ClawBotSearch;
             var scopes = previous == null
                 ? new Dictionary<string, ClawBotSearchOptions>(StringComparer.OrdinalIgnoreCase)
@@ -172,7 +172,7 @@ namespace EdgeObsidian
                     foreach (var sub in directory.GetDirectories().OrderBy(item => item.Name))
                     {
                         if (sub.Name.StartsWith(".") || (sub.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                        if (sub.Name == "附件" && parent.Length > 0 && !parent.Contains("\\")) continue;
+                        if (sub.Name == "附件" && parent.Length > 0 && parent.IndexOf(Path.DirectorySeparatorChar) < 0) continue;
                         var relative = Path.Combine(parent, sub.Name);
                         var node = new TreeNode(sub.Name) { Tag = relative };
                         node.Nodes.Add(""); // 展开时才读取下一级，避免打开窗口时扫描整个笔记库。
@@ -207,7 +207,7 @@ namespace EdgeObsidian
                 SetActionEnabled(remove, protectedFolders.SelectedIndex >= 0);
                 var selected = folders.SelectedNode == null ? null : folders.SelectedNode.Tag as string;
                 bool covered = selected != null && protectedFolders.Items.Cast<string>().Any(folder =>
-                    (selected + "\\").StartsWith(folder + "\\", StringComparison.OrdinalIgnoreCase));
+                    (selected + Path.DirectorySeparatorChar).StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
                 SetActionEnabled(add, selected != null && !covered);
                 add.Text = covered ? "已受保护" : "加入保护列表 →";
             }

@@ -3,14 +3,15 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import net from 'node:net';
 import readline from 'node:readline';
-import { fileURLToPath } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
+import { desktop, copyTree } from './desktop-platform.mjs';
+import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { extensionId, startArchive } from './archive.mjs';
 import { watchLogins } from './login.mjs';
+import { isQueue, restoreInitialWindow, showPlatform } from './platform-window.mjs';
+import { collectOnStartup, minimizeInitialWindow } from './startup-favorites.mjs';
 
-const root = path.dirname(fileURLToPath(import.meta.url));
-const state = path.join(root, 'state');
+const { resourceRoot: root, stateDirectory: state } = desktop;
 const lockPath = path.join(state, 'edge.lock');
 const extension = path.resolve(root, '..', 'resume-capture', 'extension');
 const bundled = [
@@ -25,8 +26,8 @@ const bundled = [
   { key: 'yuque', name: '语雀', tag: '语雀', home: 'https://www.yuque.com/dashboard' },
   { key: 'yinxiang', name: '印象笔记', tag: '印象笔记', home: 'https://web.yinxiang.com/' },
   { key: 'youdao', name: '有道云笔记', tag: '有道云笔记', home: 'https://note.youdao.com/web/' },
-  { key: 'notion', name: 'Notion', tag: 'Notion', home: 'https://www.notion.so/my-integrations', assets: ['note-api.js'], api: true },
-  { key: 'siyuan', name: '思源笔记', tag: '思源笔记', home: 'http://127.0.0.1:6806/', assets: ['note-api.js'], api: true },
+  { key: 'notion', name: 'Notion', tag: 'Notion', home: 'https://www.notion.so/', assets: ['note-api.js'] },
+  { key: 'siyuan', name: '思源笔记', tag: '思源笔记', home: 'http://127.0.0.1:6806/', website: 'https://b3log.org/siyuan/', assets: ['note-api.js'] },
   { key: 'qzone', name: 'QQ空间', tag: 'QQ空间', home: 'https://user.qzone.qq.com/', assets: ['profile.js'] },
   { key: 'weibo', name: '微博', tag: '微博', home: 'https://weibo.com/', assets: ['profile.js'] }
 ];
@@ -43,17 +44,8 @@ process.stdout.on('error', error => {
   if (error.code !== 'EPIPE') process.exitCode = 1;
 });
 
-function report(type, message, browser) {
-  if (!process.stdout.destroyed) process.stdout.write(JSON.stringify({ type, message, browser }) + '\n');
-}
-
-// QQ浏览器是 Chromium 内核：安装目录下的 QQBrowser.exe 只是启动器，真正的程序在版本号子目录里。
-function qqBinary(binary) {
-  const directory = path.dirname(binary);
-  const versions = fs.readdirSync(directory).filter(name => /^\d+(?:\.\d+){3}$/.test(name) &&
-    fs.existsSync(path.join(directory, name, 'QQBrowser.exe')) && fs.existsSync(path.join(directory, name, 'chrome.dll')))
-    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-  return versions.length ? path.join(directory, versions[0], 'QQBrowser.exe') : binary;
+function report(type, message, browser, file) {
+  if (!process.stdout.destroyed) process.stdout.write(JSON.stringify({ type, message, browser, file }) + '\n');
 }
 
 function readLock() {
@@ -140,7 +132,7 @@ async function install(command, source) {
 function prepareArchiveExtensions() {
   const shared = path.join(root, 'extension-common');
   return bundled.map(plugin => {
-    const directory = path.join(root, plugin.key + '-extension');
+    const directory = desktop.extensionDirectory(plugin.key);
     for (const asset of ['queue.html', 'queue.css', 'queue.js', 'launch.html', 'launch.js', 'article.js', 'markdown.js',
       'icon16.png', 'icon32.png', 'icon48.png', 'icon128.png', ...(plugin.assets ?? [])])
       fs.copyFileSync(path.join(shared, asset), path.join(directory, asset));
@@ -231,7 +223,8 @@ function connectPipe(child) {
     switch (method) {
       case 'browsingContext.getTree': {
         const { targetInfos } = await send('Target.getTargets');
-        return { contexts: targetInfos.filter(target => target.type === 'page').map(target => ({ context: target.targetId, url: target.url })) };
+        return { contexts: targetInfos.filter(target => target.type === 'page')
+          .map(target => ({ context: target.targetId, url: target.url, openerId: target.openerId })) };
       }
       case 'browsingContext.create': {
         const { targetId } = await send('Target.createTarget',
@@ -245,6 +238,9 @@ function connectPipe(child) {
       }
       case 'browsingContext.activate':
         await send('Target.activateTarget', { targetId: params.context });
+        return {};
+      case 'browsingContext.close':
+        await send('Target.closeTarget', { targetId: params.context });
         return {};
       case 'script.evaluate':
         return { type: 'success', result: { value: await evaluate(params.target.context, params.expression, params.awaitPromise) } };
@@ -267,10 +263,11 @@ function connectPipe(child) {
   return { send, command, evaluate, listen, closed: () => closed };
 }
 
-async function startChromium(browser, binary) {
-  if (browser === 'qq') binary = qqBinary(binary);
+async function startChromium(browser, binary, workAreas, minimized) {
+  binary = desktop.chromiumBinary(browser, binary);
   const child = spawn(binary, ['--user-data-dir=' + path.join(state, browser + '-profile'), '--remote-debugging-pipe',
-    '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check', 'about:blank'],
+    '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check',
+    ...(minimized ? ['--start-minimized'] : []), 'about:blank'],
     { windowsHide: false, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   const pipe = connectPipe(child);
   async function close() {
@@ -279,6 +276,8 @@ async function startChromium(browser, binary) {
   }
   try {
     await waitForBrowser(child, async () => Boolean((await pipe.send('Browser.getVersion', {}, undefined, 1500))?.product));
+    if (minimized) await minimizeInitialWindow(pipe).catch(() => {});
+    else await restoreInitialWindow(pipe, workAreas).catch(() => {});
     // 开启开发人员模式，避免浏览器下次启动时提示或停用开发者扩展；失败不影响本次使用。
     const scheme = browser === 'edge' ? 'edge' : 'chrome';
     const settings = (await pipe.command('browsingContext.create', { type: 'tab', background: true })).context;
@@ -297,16 +296,6 @@ async function startChromium(browser, binary) {
   } catch (error) {
     await close();
     throw error;
-  }
-}
-
-// 不用 fs.cpSync：Node 22 在 Windows 上遇到中文路径（如安装目录「归仓」）会让整个进程崩溃。
-function copyTree(source, target) {
-  fs.mkdirSync(target, { recursive: true });
-  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
-    const from = path.join(source, entry.name), to = path.join(target, entry.name);
-    if (entry.isDirectory()) copyTree(from, to);
-    else if (entry.isFile()) fs.copyFileSync(from, to);
   }
 }
 
@@ -339,14 +328,13 @@ function firefoxExtensions(profile) {
   return copies;
 }
 
-async function startFirefox(binary) {
+async function startFirefox(binary, workAreas, minimized) {
   const profile = path.join(state, 'firefox-profile');
   fs.mkdirSync(profile, { recursive: true });
   const copies = firefoxExtensions(profile);
   const port = await freePort();
   // 新版 Firefox 需要此开关才能通过 BiDi 打开扩展自己的归档页，只传给工具的独立实例。
-  // Windows 的 firefox.exe 是启动器，默认拉起浏览器后立即退出；-wait-for-browser 让它与浏览器同生命周期。
-  const firefox = spawn(binary, ['-wait-for-browser', '-no-remote', '-profile', profile, `--remote-debugging-port=${port}`, 'about:blank'],
+  const firefox = spawn(binary, desktop.firefoxArgs(profile, port),
     { windowsHide: true, stdio: 'ignore', env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' } });
   let bidi;
   async function close() {
@@ -356,13 +344,14 @@ async function startFirefox(binary) {
     }
     if (firefox.exitCode === null) {
       for (let attempt = 0; attempt < 10 && firefox.exitCode === null; attempt++) await delay(100);
-      // 只结束启动器会留下浏览器并占用配置，因此结束整个进程树。
-      if (firefox.exitCode === null) spawnSync('taskkill.exe', ['/PID', String(firefox.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      desktop.stopFirefox(firefox);
     }
   }
   try {
     bidi = await waitForBrowser(firefox, () => connectBidi(`ws://127.0.0.1:${port}/session`, 650));
     await bidi.command('session.new', { capabilities: {} });
+    if (minimized) await minimizeInitialWindow(bidi).catch(() => {});
+    else await restoreInitialWindow(bidi, workAreas).catch(() => {});
     for (const plugin of copies) {
       if (await install(bidi.command, plugin.directory) !== plugin.addon) throw new Error(plugin.name + '扩展的标识不匹配。');
     }
@@ -371,10 +360,6 @@ async function startFirefox(binary) {
     await close();
     throw error;
   }
-}
-
-function isQueue(tab, plugin) {
-  return tab.url === plugin.queue || tab.url.startsWith(plugin.queue + '?');
 }
 
 async function openScheduledTab(plugin) {
@@ -396,68 +381,6 @@ async function openScheduledTab(plugin) {
   return false;
 }
 
-async function showPlatform(browser, session, key, background = false) {
-  const { command, plugins } = session;
-  const { contexts } = await command('browsingContext.getTree', { maxDepth: 0 });
-  let first = !session.opened ? contexts[0]?.context : undefined;
-  function navigate(context, url) {
-    if (plugins.some(plugin => plugin.queue === url)) url += '?browser=' + browser;
-    return command('browsingContext.navigate', { context, url, wait: 'none' });
-  }
-  if (!key) {
-    for (const plugin of plugins) {
-      if (contexts.some(tab => isQueue(tab, plugin))) continue;
-      const context = first ?? (await command('browsingContext.create', { type: 'tab', background: true })).context;
-      first = undefined;
-      await navigate(context, plugin.queue);
-    }
-    session.opened = true;
-    return;
-  }
-
-  const plugin = plugins.find(candidate => candidate.key === key);
-  const queue = contexts.find(tab => isQueue(tab, plugin));
-  // 机器人转来链接时在后台准备归档页，已打开就通知它领取任务，否则在后台标签页打开。
-  if (background) {
-    if (queue) {
-      await command('script.evaluate', { target: { context: queue.context },
-        expression: `window.dispatchEvent(new CustomEvent('archive-clip-due', { detail: ${JSON.stringify(browser)} }))`, awaitPromise: false }).catch(() => {});
-    } else {
-      const context = first ?? (await command('browsingContext.create', { type: 'tab', background: true })).context;
-      await navigate(context, plugin.queue);
-    }
-    session.opened = true;
-    return;
-  }
-  // API 平台在归档页配置连接，无需另外加载网站或本地编辑器。
-  if (plugin.api) {
-    const context = queue?.context ?? first ?? (await command('browsingContext.create', { type: 'tab' })).context;
-    if (!queue) await navigate(context, plugin.queue);
-    await command('browsingContext.activate', { context });
-    session.opened = true;
-    preferredBrowsers.set(key, browser);
-    return;
-  }
-  const page = contexts.find(tab => {
-    try { return new URL(tab.url).hostname === new URL(plugin.home).hostname; } catch { return false; }
-  });
-  if (queue || page) {
-    if (!queue) {
-      const tab = await command('browsingContext.create', { type: 'tab', referenceContext: page.context, background: true });
-      await navigate(tab.context, plugin.queue);
-    }
-    await command('browsingContext.activate', { context: (page ?? queue).context });
-  } else {
-    const window = first ?? (await command('browsingContext.create', { type: 'window' })).context;
-    await navigate(window, plugin.queue);
-    const tab = await command('browsingContext.create', { type: 'tab', referenceContext: window });
-    await navigate(tab.context, plugin.home);
-    await command('browsingContext.activate', { context: tab.context });
-  }
-  session.opened = true;
-  preferredBrowsers.set(key, browser);
-}
-
 async function finishIfIdle() {
   if (!inputClosed || pending.size || sessions.size || finishing) return;
   finishing = true;
@@ -471,17 +394,19 @@ async function watchSession(browser, session) {
   for (;;) {
     await delay(2500);
     const { contexts } = await session.command('browsingContext.getTree', { maxDepth: 0 }).catch(() => ({ contexts: [] }));
+    for (const [id, task] of session.startupTasks ?? [])
+      if (!contexts.some(tab => tab.context === id)) task.cancel();
     if (!contexts.length) break;
   }
   session.closing = session.close();
   await session.closing;
   if (sessions.get(browser) === session) sessions.delete(browser);
   if (browser === 'firefox') for (const plugin of session.plugins) firefoxOrigins.delete(plugin.origin);
-  report('closed', names[browser] + ' 窗口已关闭，可再次打开。', browser);
+  if (!session.startupTasks || session.opened) report('closed', names[browser] + ' 窗口已关闭，可再次打开。', browser);
   await finishIfIdle();
 }
 
-async function launch({ browser, binary, version, platform, background }) {
+async function launch({ browser, binary, version, platform, background, workAreas, startupFavorites }) {
   if (!fs.existsSync(binary ?? '')) throw new Error('没有找到浏览器程序。');
   if (!locked) {
     if (!takeLock()) throw new Error('上一归仓会话仍在运行，请先关闭它的浏览器窗口。');
@@ -495,7 +420,9 @@ async function launch({ browser, binary, version, platform, background }) {
   }
   if (!session) {
     report('status', '正在准备 ' + names[browser] + ' 的扩展…', browser);
-    session = browser === 'firefox' ? await startFirefox(binary) : await startChromium(browser, binary);
+    const areas = background ? null : workAreas;
+    session = browser === 'firefox' ? await startFirefox(binary, areas, startupFavorites)
+      : await startChromium(browser, binary, areas, startupFavorites);
     if (!archive) {
       archive = startArchive({ plugins, settingsFile: path.join(state, 'settings.json'), report,
         resolveOrigin: origin => firefoxOrigins.get(origin), openScheduledTab });
@@ -518,8 +445,14 @@ async function launch({ browser, binary, version, platform, background }) {
     if (browser === 'firefox') for (const plugin of session.plugins) firefoxOrigins.set(plugin.origin, plugin.id);
     watchSession(browser, session).catch(error => report('error', names[browser] + '：' + error.message, browser));
   }
-  await showPlatform(browser, session, platform, background === true && Boolean(platform));
-  report('ready', background ? names[browser] + ' 正在后台抓取机器人转来的链接。' : names[browser] + ' 的收藏扩展已启用。', browser);
+  if (startupFavorites === true && !platform) {
+    collectOnStartup(session, await archive, message => report('status', message, browser))
+      .catch(() => report('error', '启动采集未完成，请检查浏览器和笔记库。', browser));
+    return;
+  }
+  const notice = await showPlatform(browser, session, platform, background === true && Boolean(platform), workAreas);
+  if (platform && !background) preferredBrowsers.set(platform, browser);
+  report('ready', notice ?? (background ? names[browser] + ' 正在后台抓取机器人转来的链接。' : names[browser] + ' 的收藏扩展已启用。'), browser);
 }
 
 function enqueue(request) {

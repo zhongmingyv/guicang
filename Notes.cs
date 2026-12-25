@@ -15,11 +15,6 @@ namespace EdgeObsidian
 
     internal static class VaultCatalog
     {
-        internal static List<VaultEntry> Read()
-        {
-            return Read(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "obsidian", "obsidian.json"));
-        }
-
         internal static List<VaultEntry> Read(string indexFile)
         {
             var result = new List<VaultEntry>();

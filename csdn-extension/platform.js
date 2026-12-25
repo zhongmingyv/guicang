@@ -3,11 +3,11 @@ import { articleReader } from './article.js';
 const site = 'https://i.csdn.net';
 const homePath = '/#/user-center/collection-list?type=1';
 
-async function collect({ status, paused, delay, page }) {
+async function collect({ status, paused, delay, page, startupTab }) {
   const queueTab = await chrome.tabs.getCurrent();
   const { favoritesPage } = await chrome.storage.session.get('favoritesPage');
   const open = await chrome.tabs.query({ url: site + '/*', windowId: queueTab?.windowId });
-  const tab = open.find(candidate => candidate.id === favoritesPage?.id) || open[0] ||
+  const tab = startupTab || open.find(candidate => candidate.id === favoritesPage?.id) || open[0] ||
     await chrome.tabs.create({ url: site + homePath, active: false, windowId: queueTab?.windowId });
   const entries = new Map();
   status('正在查找你的 CSDN 收藏夹…');
@@ -23,7 +23,7 @@ async function collect({ status, paused, delay, page }) {
     await delay(600);
   }
   const current = await chrome.tabs.get(tab.id).catch(() => null);
-  if (current) await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: current.url } });
+  if (current && !startupTab) await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: current.url } });
   if (paused()) return { entries, complete: false };
   if (account?.login === false) throw new Error('请先在当前浏览器登录 CSDN，再点同步。');
   if (!account?.folders) throw new Error('没有读到 CSDN 收藏夹，请稍后重试。');

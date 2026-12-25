@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>绑定微信 ClawBot · 归仓</title>
+  <link rel="icon" href="../guicang.ico">
+  <link rel="stylesheet" href="binding.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="../guicang.ico" alt=""><strong>归仓</strong><span>机器人绑定指南</span></div>
+  </header>
+  <div class="layout">
+    <aside>
+      <nav aria-label="选择机器人">
+        <a href="clawbot.html" aria-current="page"><img src="../logos/clawbot.png" alt="">微信 ClawBot</a>
+        <a href="feishu.html"><img src="../logos/feishu.png" alt="">飞书</a>
+        <a href="dingtalk.html"><img src="../logos/dingtalk.png" alt="">钉钉</a>
+        <a href="qqbot.html"><img src="../logos/qqbot.png" alt="">QQ</a>
+        <a href="wecom.html"><img src="../logos/wecom.png" alt="">企业微信</a>
+      </nav>
+      <p><strong>保护你的账号</strong>只扫描本人电脑上归仓显示的二维码。请勿分享二维码或手机上的验证数字。</p>
+    </aside>
+    <main>
+      <div class="title">
+        <h1>绑定微信 ClawBot</h1>
+      </div>
+      <p class="intro">准备好登录了本人微信的手机。电脑上只要运行归仓，无需登录电脑版微信，也不用创建开发者应用。</p>
+      <ol>
+        <li>
+          <h2>在手机上找到 ClawBot</h2>
+          <p>打开微信，依次进入<strong>我 → 设置 → 插件 → ClawBot</strong>。确认当前微信账号就是以后用来保存和查询笔记的账号。</p>
+        </li>
+        <li>
+          <h2>在归仓打开二维码</h2>
+          <p>先选择笔记库，再点主窗口「绑定 Bot」里的 <strong>ClawBot</strong>。如果绑定窗口已经打开，切回窗口，等待二维码出现。</p>
+        </li>
+        <li>
+          <h2>扫码并在手机上确认</h2>
+          <p>用本人微信扫一扫，核对手机上的绑定提示后确认。若手机显示验证数字，请在归仓二维码下方输入数字，点<strong>提交数字</strong>。没有数字提示时，直接等待绑定完成。</p>
+        </li>
+        <li>
+          <h2>回到微信私聊</h2>
+          <p>归仓的扫码窗口会自动关闭，主窗口显示「ClawBot · 已绑定」。在手机微信里打开 ClawBot 会话。这里用扫码验证身份，无需再发送配对指令。</p>
+        </li>
+      </ol>
+      <section class="check">
+        <h2>验证绑定</h2>
+        <p>在微信里单独发送 <code>查</code>，收到查询用法提示就可以了。归仓可以缩到托盘，不需要保持浏览器打开。</p>
+      </section>
+      <details>
+        <summary>微信里没有 ClawBot，或者二维码过期了？</summary>
+        <p>先确认登录的微信账号，并检查微信版本及插件列表。若账号还没有此入口，暂时无法扫码绑定。二维码过期后请用窗口里最新的一张，若已停止刷新，可关闭绑定窗口重新打开。</p>
+      </details>
+      <details>
+        <summary>提示已在其他程序绑定怎么办？</summary>
+        <p>先确认是否还要保留原连接。仅在确定要迁移时，才在手机微信的 ClawBot 插件中解除旧绑定，然后重新扫码。解除后，原程序会停止接收该账号的消息。</p>
+      </details>
+      <footer><a href="https://github.com/Tencent/openclaw-weixin/blob/main/README.zh_CN.md" target="_blank" rel="noopener noreferrer">腾讯微信插件说明 ↗</a></footer>
+    </main>
+  </div>
+</body>
+</html>

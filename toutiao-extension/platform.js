@@ -2,11 +2,11 @@ import { articleReader } from './article.js';
 
 const site = 'https://www.toutiao.com';
 
-async function collect({ status, paused, delay, page }) {
+async function collect({ status, paused, delay, page, startupTab }) {
   const queueTab = await chrome.tabs.getCurrent();
   const { favoritesPage } = await chrome.storage.session.get('favoritesPage');
-  let tab = favoritesPage ? await chrome.tabs.get(favoritesPage.id).catch(() => null) : null;
-  if (!tab?.url?.startsWith(site + '/')) {
+  let tab = startupTab || (favoritesPage ? await chrome.tabs.get(favoritesPage.id).catch(() => null) : null);
+  if (!startupTab && !tab?.url?.startsWith(site + '/')) {
     const open = await chrome.tabs.query({ url: site + '/c/user/*', windowId: queueTab?.windowId });
     tab = open[0] || await chrome.tabs.create({ url: site + '/', active: false, windowId: queueTab?.windowId });
   }
@@ -19,7 +19,7 @@ async function collect({ status, paused, delay, page }) {
       if (current.status === 'complete' && current.url.startsWith(site + '/')) {
         result = await page(tab.id, action).catch(() => null);
         if (result?.blocked) {
-          await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+          if (!startupTab) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
           throw new Error('今日头条要求安全验证，请在今日头条标签页完成后再同步。');
         }
         if (result && done(result)) return result;
@@ -34,7 +34,7 @@ async function collect({ status, paused, delay, page }) {
     if (paused()) return { entries, complete: false };
     if (!state?.favorite) {
       if (!state?.login) {
-        await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+        if (!startupTab) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
         throw new Error('请先在当前浏览器登录今日头条，再点同步。');
       }
       await chrome.tabs.update(tab.id, { url: state.profile });
@@ -42,7 +42,7 @@ async function collect({ status, paused, delay, page }) {
       state = await wait({ type: 'open-favorite' }, value => value.favorite, 30);
       if (paused()) return { entries, complete: false };
       if (!state?.favorite) {
-        await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+        if (!startupTab) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
         throw new Error('没有找到「收藏」标签。请在今日头条标签页打开自己主页的「收藏」后再同步。');
       }
     }
@@ -64,7 +64,7 @@ async function collect({ status, paused, delay, page }) {
     return { entries, complete: complete && !paused() };
   } finally {
     const current = await chrome.tabs.get(tab.id).catch(() => null);
-    if (current) await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: current.url } });
+    if (current && !startupTab) await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: current.url } });
   }
 }
 

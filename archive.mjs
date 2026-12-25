@@ -1,3 +1,4 @@
+import { desktop } from './desktop-platform.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -47,13 +48,13 @@ function selectedVault(settingsFile) {
   // 归档记录按笔记库区分：Obsidian 登记过的目录沿用它的笔记库 ID（保留已有记录），否则用目录路径生成 ID，不要求安装 Obsidian。
   let vaultId;
   try {
-    const indexFile = path.join(process.env.APPDATA ?? '', 'obsidian', 'obsidian.json');
+    const indexFile = desktop.obsidianIndex;
     const index = JSON.parse(fs.readFileSync(indexFile, 'utf8').replace(/^\uFEFF/, ''));
     vaultId = Object.entries(index.vaults ?? {}).find(([, entry]) => {
-      try { return fs.realpathSync(entry.path).toLowerCase() === vault.toLowerCase(); } catch { return false; }
+      try { return desktop.vaultKey(fs.realpathSync(entry.path)) === desktop.vaultKey(vault); } catch { return false; }
     })?.[0];
   } catch { /* Obsidian 未安装或未登记此目录 */ }
-  vaultId ??= 'dir-' + crypto.createHash('sha256').update(vault.toLowerCase()).digest('hex').slice(0, 16);
+  vaultId ??= 'dir-' + crypto.createHash('sha256').update(desktop.vaultKey(vault)).digest('hex').slice(0, 16);
   return { id: vaultId, root: vault };
 }
 
@@ -340,19 +341,20 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
         return;
       }
       if (request.method === 'POST' && request.url === '/schedule/claim') {
-        const { token } = await readJson(request);
-        send(200, { accepted: schedule.claim(token) });
+        const { token, startup } = await readJson(request);
+        send(200, { accepted: schedule.claim(token, startup === true) });
         return;
       }
       if (request.method === 'POST' && request.url === '/schedule/result') {
-        const { token, result } = await readJson(request);
-        schedule.finish(token, result);
+        const { token, result, stats } = await readJson(request);
+        schedule.finish(token, result, stats);
         send(200, schedule.status());
         return;
       }
       if (request.method === 'POST' && request.url === '/archive/start') {
         const input = await readJson(request);
         const note = metadata(input, plugin);
+        schedule?.progress();
         const vault = selectedVault(settingsFile);
         if (input.vault !== undefined && input.vault !== vault.root)
           throw new Error('桌面工具已切换笔记库，请重新同步收藏。');
@@ -396,7 +398,7 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
         const vault = selectedVault(settingsFile);
         let taskVault = '';
         try { taskVault = fs.realpathSync(task.vault); } catch { /* 原笔记库已不存在 */ }
-        if (taskVault.toLowerCase() !== vault.root.toLowerCase()) throw new Error('归仓已切换笔记库，这个链接不再补全文。');
+        if (desktop.vaultKey(taskVault) !== desktop.vaultKey(vault.root)) throw new Error('归仓已切换笔记库，这个链接不再补全文。');
         const source = BOT_FOLDERS[task.channel ?? 'clawbot'];
         if (typeof source !== 'string') throw new Error('未知的机器人来源。');
         const notes = path.dirname(task.notePath), attachments = childFolder(childFolder(vault.root, source), '附件');
@@ -510,7 +512,7 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
           video: output.video, expectedVideo: job.note.video });
         const source = BOT_FOLDERS[job.clip.channel ?? 'clawbot'];
         report('archive', job.clip.mode === 'channels' ? source + ' · 视频号 · ' + job.note.title :
-          source + ' · ' + job.plugin.name + ' · ' + job.note.title + '（全文）');
+          source + ' · ' + job.plugin.name + ' · ' + job.note.title + '（全文）', undefined, renamed);
         send(200, { saved: true, images: output.images, video: output.video });
         return;
       }
@@ -555,7 +557,7 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
           release(token, job);
         }
         const media = job.note.video ? (output.video ? ' · 已保存视频' : ' · 视频仅保留链接') : '';
-        report('archive', job.plugin.name + ' · ' + job.note.title + media);
+        report('archive', job.plugin.name + ' · ' + job.note.title + media, undefined, job.target);
         send(200, { saved: true, images: output.images, video: output.video });
         return;
       }
@@ -580,6 +582,10 @@ export async function startArchive({ plugins, settingsFile, port = archivePort, 
   sweep.unref();
   return {
     port: server.address().port,
+    startOnce(key) {
+      const plugin = plugins.find(item => item.key === key);
+      return schedules.get(plugin?.id)?.startOnce();
+    },
     async close() {
       closeSchedules();
       clearInterval(sweep);

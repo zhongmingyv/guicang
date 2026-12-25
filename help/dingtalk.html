@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>绑定钉钉机器人 · 归仓</title>
+  <link rel="icon" href="../guicang.ico">
+  <link rel="stylesheet" href="binding.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="../guicang.ico" alt=""><strong>归仓</strong><span>机器人绑定指南</span></div>
+  </header>
+  <div class="layout">
+    <aside>
+      <nav aria-label="选择机器人">
+        <a href="clawbot.html"><img src="../logos/clawbot.png" alt="">微信 ClawBot</a>
+        <a href="feishu.html"><img src="../logos/feishu.png" alt="">飞书</a>
+        <a href="dingtalk.html" aria-current="page"><img src="../logos/dingtalk.png" alt="">钉钉</a>
+        <a href="qqbot.html"><img src="../logos/qqbot.png" alt="">QQ</a>
+        <a href="wecom.html"><img src="../logos/wecom.png" alt="">企业微信</a>
+      </nav>
+      <p><strong>配对码有效期 10 分钟</strong>过期后重新点「连接并生成配对码」。应用密钥只填在归仓里，配对指令只发给自己的机器人。</p>
+    </aside>
+    <main>
+      <div class="title">
+        <h1>绑定钉钉机器人</h1>
+        <a class="console" href="https://open-dev.dingtalk.com/" target="_blank" rel="noopener noreferrer">打开钉钉开发者后台 ↗</a>
+      </div>
+      <p class="intro">使用企业内部应用的 Stream 机器人。普通群机器人 Webhook 无法完成这里的私聊配对。</p>
+      <ol>
+        <li>
+          <h2>创建企业内部应用</h2>
+          <p>进入钉钉开发者后台，切到要使用的组织。创建<strong>企业内部应用</strong>，名称可填「归仓」，在应用能力中添加<strong>机器人</strong>。</p>
+        </li>
+        <li>
+          <h2>设置消息接收方式</h2>
+          <p>在机器人配置中将消息接收模式设为 <strong>Stream</strong>。按页面要求填写名称、描述和消息预览等信息，保存并发布机器人配置。</p>
+        </li>
+        <li>
+          <h2>检查权限，发布应用版本</h2>
+          <p>按需开通机器人单聊发送、附件下载和媒体上传权限。在版本管理中创建应用版本，将可用范围设为<strong>仅我可见</strong>或只选择自己，发布并确认已上线。</p>
+        </li>
+        <li>
+          <h2>把应用凭据填入归仓</h2>
+          <p>从「凭证与基础信息」复制 <strong>Client ID</strong>（AppKey）和 <strong>Client Secret</strong>（AppSecret），填入归仓的钉钉绑定窗口。只有 RobotCode 与 Client ID 不同时，才需另外填入机器人编码。</p>
+        </li>
+        <li>
+          <h2>用钉钉单聊确认</h2>
+          <p>点<strong>连接并生成配对码</strong>，连接成功后点<strong>复制配对指令</strong>。用本人钉钉账号搜索刚发布的机器人，进入单聊，粘贴并发送整条指令。</p>
+        </li>
+      </ol>
+      <section class="check">
+        <h2>验证绑定</h2>
+        <p>收到「归仓已验证私聊身份」后，单独发送 <code>查</code>。收到查询用法提示，就说明收发正常。</p>
+      </section>
+      <details>
+        <summary>搜不到刚创建的机器人？</summary>
+        <p>确认机器人配置和应用版本都已发布，且当前账号在可用范围内。手机钉钉首页搜索应用名，再查看结果顶部的「功能」「应用」或「机器人」分类。</p>
+      </details>
+      <details>
+        <summary>归仓已连接，私聊没有回复？</summary>
+        <p>确认机器人接收模式为 Stream，检查单聊发送权限和 RobotCode。确认当前钉钉账号及应用属于同一组织，私聊时发送最新的完整配对指令。</p>
+      </details>
+      <footer><a href="https://open-dingtalk.github.io/developerpedia/docs/explore/tutorials/stream/bot/java/create-bot/" target="_blank" rel="noopener noreferrer">钉钉创建机器人应用教程 ↗</a></footer>
+    </main>
+  </div>
+</body>
+</html>

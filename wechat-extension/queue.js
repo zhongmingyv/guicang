@@ -26,6 +26,7 @@ document.getElementById('site-label').textContent = name + '标签页';
 const elements = Object.fromEntries(['sync', 'scan', 'all', 'start', 'stop', 'status', 'items', 'source', 'connection', 'schedule', 'schedule-status', 'favorites-link']
   .map(id => [id, document.getElementById(id)]));
 const launch = new URL(location.href);
+const startupToken = launch.searchParams.get('startup');
 const initialTab = launch.searchParams.get('tab');
 const syncOnOpen = launch.searchParams.get('sync') === '1';
 if (syncOnOpen) {
@@ -266,17 +267,17 @@ async function collectPaged(tabId, profile, entries) {
   return true;
 }
 
-async function collectFavorites() {
+async function collectFavorites(startupTab) {
   const queueTab = await chrome.tabs.getCurrent();
   const homepage = site + homePath;
-  const previous = await keptFavoritesTab();
-  const tab = previous || await chrome.tabs.create({ url: homepage, active: false, windowId: queueTab?.windowId });
+  const previous = !startupTab && await keptFavoritesTab();
+  const tab = startupTab || previous || await chrome.tabs.create({ url: homepage, active: false, windowId: queueTab?.windowId });
   const entries = new Map();
   try {
     if (previous) {
       await chrome.tabs.reload(tab.id);
       await delay(550);
-    } else {
+    } else if (!startupTab) {
       await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: homepage } });
     }
     let profile;
@@ -291,7 +292,7 @@ async function collectFavorites() {
     if (!profile) throw new Error('未找到「' + label + '」入口。请先在当前浏览器登录' + name + '，再点同步。');
     const current = await chrome.tabs.get(tab.id);
     if (current.url !== profile) await chrome.tabs.update(tab.id, { url: profile });
-    await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: profile } });
+    if (!startupTab) await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: profile } });
     if (platform.paged) {
       const complete = await collectPaged(tab.id, profile, entries);
       if ((await chrome.tabs.get(tab.id)).url !== profile) await chrome.tabs.update(tab.id, { url: profile });
@@ -527,7 +528,7 @@ async function save(row, vault, clip) {
   }
 }
 
-async function run(automatic) {
+async function run(automatic, startup = false) {
   if (working || scanning) return;
   if (automatic && platform.options && !chosenKinds.size) { status('请至少勾选一种要保存的内容。'); return; }
   working = true;
@@ -535,6 +536,8 @@ async function run(automatic) {
   for (const row of rows.values()) row.check.disabled = true;
   controls();
   let saved = 0, skipped = 0, failed = 0, complete = true, stopped = '';
+  let startupTab, userOpened = false;
+  const onActivated = info => { if (info.tabId === startupTab?.id) userOpened = true; };
   try {
     const { vault, ids } = await bridge('/archive/catalog', 'POST');
     elements.connection.textContent = '笔记库 · ' + vault;
@@ -542,14 +545,20 @@ async function run(automatic) {
     if (automatic) {
       rows.clear();
       elements.items.replaceChildren();
+      if (startup) {
+        // 从平台自己的主页确认登录身份，不复用用户停留的其他人主页或手动收藏页。
+        const current = await chrome.tabs.getCurrent();
+        startupTab = await chrome.tabs.create({ url: site + homePath, active: false, windowId: current?.windowId });
+        chrome.tabs.onActivated?.addListener(onActivated);
+      }
       const favorites = platform.collect
-        ? await platform.collect({ status, paused: () => pause, delay, page }).finally(() => updateFavoritesLink().catch(() => {}))
-        : await collectFavorites();
+        ? await platform.collect({ status, paused: () => pause, delay, page, startupTab }).finally(() => updateFavoritesLink().catch(() => {}))
+        : await collectFavorites(startupTab);
       complete = favorites.complete;
       for (const entry of favorites.entries.values()) if (wanted(entry)) add(entry);
       if (!rows.size && !pause) {
         status(complete ? platform.emptyMessage ?? '收藏页暂时没有可归档的笔记。' : '本次没有读到收藏，请稍后重试。');
-        return;
+        return { saved, completed: complete };
       }
     }
     const chosen = [...rows.values()].filter(row => !row.done && row.check.checked);
@@ -582,8 +591,18 @@ async function run(automatic) {
     }
     const result = '新增 ' + saved + ' 条，跳过已归档 ' + skipped + ' 条，失败 ' + failed + ' 条。';
     status((stopped ? stopped : pause ? '已暂停。' : complete ? '同步完成。' : '已处理本次读到的收藏。') + result);
-  } catch (error) { status(error.message); }
+    return { saved, completed: !pause && complete && !failed };
+  } catch (error) {
+    status(error.message);
+    return { saved, skipped: /登录|验证|账号状态/.test(error.message) };
+  }
   finally {
+    if (startupTab) {
+      const tab = await chrome.tabs.get(startupTab.id).catch(() => null);
+      chrome.tabs.onActivated?.removeListener(onActivated);
+      if (tab && !userOpened && !tab.active && !tab.pinned && tab.windowId === startupTab.windowId)
+        await chrome.tabs.remove(startupTab.id).catch(() => {});
+    }
     for (const row of rows.values()) row.check.disabled = row.done;
     working = false;
     pause = false;
@@ -649,16 +668,17 @@ async function setSchedule() {
 }
 
 let scheduledToken;
-async function scheduledSync(token) {
+async function scheduledSync(token, startup = false) {
   if (working || scanning || scheduledToken === token) return;
   scheduledToken = token;
   try {
     await navigator.locks.request('xhs-archive', { ifAvailable: true }, async lock => {
-      if (!lock) return;
-      const { accepted } = await bridge('/schedule/claim', 'POST', { token });
+      if (!lock && !startup) return;
+      const { accepted } = await bridge('/schedule/claim', 'POST', { token, startup });
       if (!accepted) return;
-      await run(true);
-      await bridge('/schedule/result', 'POST', { token, result: elements.status.textContent });
+      if (!lock) status('已有归档任务，跳过本次启动采集。');
+      const stats = lock ? await run(true, startup) : { skipped: true };
+      await bridge('/schedule/result', 'POST', { token, result: elements.status.textContent, stats });
     });
   } finally { scheduledToken = undefined; }
 }
@@ -683,9 +703,11 @@ async function refreshSchedule() {
     elements['schedule-status'].textContent = error.message;
   }
 }
-window.addEventListener('archive-schedule-due', refreshSchedule);
-refreshSchedule();
-setInterval(refreshSchedule, 5000);
+if (!startupToken) {
+  window.addEventListener('archive-schedule-due', refreshSchedule);
+  refreshSchedule();
+  setInterval(refreshSchedule, 5000);
+}
 
 // ClawBot 转来的链接：归档页空闲时向桌面服务领取，按本平台的方式读原文、图片和视频，写回 ClawBot 那篇笔记。
 // page 模式打开详情页读取（小红书、抖音、B 站）；article 模式按文章读取正文排版（公众号、知乎、CSDN、头条）。
@@ -729,10 +751,16 @@ async function runClips() {
   } catch { /* 桌面服务未连接时下次再领取 */ }
   finally { clipping = false; }
 }
-window.addEventListener('archive-clip-due', event => {
-  clipBrowser = event.detail || clipBrowser;
-  runClips();
-});
-setInterval(runClips, 5000);
-setTimeout(runClips, 1500);
-if (syncOnOpen) start(true);
+if (startupToken) {
+  elements.schedule.disabled = true;
+  elements['schedule-status'].textContent = '启动时只检查一次个人收藏，结束后自动关闭此页。';
+  scheduledSync(startupToken, true).catch(error => status(error.message));
+} else {
+  window.addEventListener('archive-clip-due', event => {
+    clipBrowser = event.detail || clipBrowser;
+    runClips();
+  });
+  setInterval(runClips, 5000);
+  setTimeout(runClips, 1500);
+  if (syncOnOpen) start(true);
+}

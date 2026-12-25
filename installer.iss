@@ -42,10 +42,18 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 [Files]
 Source: "归仓.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "ocr-windows.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "guicang.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "*.mjs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install-chrome.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "help\*.html"; DestDir: "{app}\help"; Flags: ignoreversion
+Source: "help\binding.css"; DestDir: "{app}\help"; Flags: ignoreversion
+Source: "logos\clawbot.png"; DestDir: "{app}\logos"; Flags: ignoreversion
+Source: "logos\feishu.png"; DestDir: "{app}\logos"; Flags: ignoreversion
+Source: "logos\dingtalk.png"; DestDir: "{app}\logos"; Flags: ignoreversion
+Source: "logos\qqbot.png"; DestDir: "{app}\logos"; Flags: ignoreversion
+Source: "logos\wecom.png"; DestDir: "{app}\logos"; Flags: ignoreversion
 Source: "package.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "node_modules\*"; DestDir: "{app}\node_modules"; Flags: ignoreversion recursesubdirs
 Source: "extension-common\*"; DestDir: "{app}\extension-common"; Flags: ignoreversion recursesubdirs

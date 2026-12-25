@@ -296,7 +296,7 @@ test('微信后台处理首条时中断，第二次启动按新游标继续，�
   const root = path.join(vault, '.worker');
   const state = path.join(root, 'state', 'clawbot');
   fs.mkdirSync(state, { recursive: true });
-  for (const name of ['clawbot.mjs', 'login.mjs', 'bot-search.mjs', 'bot-inbox.mjs', 'bot-core.mjs', 'bot-notes.mjs', 'archive-history.mjs'])
+  for (const name of ['clawbot.mjs', 'login.mjs', 'desktop-platform.mjs', 'bot-search.mjs', 'bot-inbox.mjs', 'bot-core.mjs', 'bot-notes.mjs', 'archive-history.mjs'])
     fs.copyFileSync(new URL('../' + name, import.meta.url), path.join(root, name));
   fs.writeFileSync(path.join(root, 'state', 'settings.json'), JSON.stringify({ Vault: vault }));
   const batch = ['首条', '第二条', '第三条'].map((text, i) => {
@@ -350,7 +350,7 @@ test('后台程序用当前消息的上下文回复，查询不生成笔记，�
   const root = path.join(vault, '.worker');
   const state = path.join(root, 'state', 'clawbot');
   fs.mkdirSync(state, { recursive: true });
-  for (const name of ['clawbot.mjs', 'login.mjs', 'bot-search.mjs', 'bot-inbox.mjs', 'bot-core.mjs', 'bot-notes.mjs', 'archive-history.mjs'])
+  for (const name of ['clawbot.mjs', 'login.mjs', 'desktop-platform.mjs', 'bot-search.mjs', 'bot-inbox.mjs', 'bot-core.mjs', 'bot-notes.mjs', 'archive-history.mjs'])
     fs.copyFileSync(new URL('../' + name, import.meta.url), path.join(root, name));
   fs.writeFileSync(path.join(root, 'state', 'settings.json'), JSON.stringify({
     Vault: vault, ClawBotSearch: { [vault]: { ProtectedFolders: ['个人'] } }

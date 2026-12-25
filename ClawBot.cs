@@ -19,7 +19,7 @@ namespace EdgeObsidian
         private ChatLogDialog chatLogDialog;
         private bool clawbotBound;
 
-        private string ClawbotAccount { get { return Path.Combine(root, "state", "clawbot", "account.json"); } }
+        private string ClawbotAccount { get { return Path.Combine(desktop.StateDirectory, "clawbot", "account.json"); } }
 
         private TableLayoutPanel BuildBotCard()
         {
@@ -97,7 +97,7 @@ namespace EdgeObsidian
         {
             if (chatLogDialog == null || chatLogDialog.IsDisposed)
             {
-                chatLogDialog = new ChatLogDialog(Path.Combine(root, "state", "clawbot", "chat.log"));
+                chatLogDialog = new ChatLogDialog(Path.Combine(desktop.StateDirectory, "clawbot", "chat.log"), desktop.OpenLog);
                 chatLogDialog.Show(this);
             }
             else
@@ -117,7 +117,7 @@ namespace EdgeObsidian
             if (!StartClawbot()) return;
             if (bindDialog == null || bindDialog.IsDisposed)
             {
-                bindDialog = new BindDialog();
+                bindDialog = new BindDialog(BindingHelpButton("clawbot"));
                 bindDialog.PinEntered += pin => SendClawbot("pin", pin);
                 bindDialog.FormClosed += delegate
                 {
@@ -134,18 +134,13 @@ namespace EdgeObsidian
         private bool StartClawbot()
         {
             if (clawbot != null && !clawbot.HasExited) return true;
-            var script = Path.Combine(root, "clawbot.mjs");
+            var script = Path.Combine(desktop.ResourceRoot, "clawbot.mjs");
             if (!File.Exists(script))
             {
                 SetBotStatus("缺少 clawbot.mjs，请重新安装归仓。", ErrorColor);
                 return false;
             }
-            var process = new Process { EnableRaisingEvents = true, StartInfo = new ProcessStartInfo {
-                FileName = NodeBinary(), Arguments = "\"" + script + "\" --desktop", WorkingDirectory = root,
-                CreateNoWindow = true, UseShellExecute = false, RedirectStandardInput = true,
-                RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
-                RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
-            } };
+            var process = desktop.CreateWorker("clawbot.mjs");
             process.OutputDataReceived += (sender, args) => { if (args.Data != null) OnUi(() => BotEvent(args.Data)); };
             process.ErrorDataReceived += (sender, args) =>
             {
@@ -233,10 +228,11 @@ namespace EdgeObsidian
                 case "saved":
                     archiveStatus.Text = source + " 已保存：" + text("title");
                     archiveStatus.ForeColor = Success;
+                    QueueOcr(text("file"));
                     break;
                 case "clip":
                     // 链接要抓全文：用当前选择的浏览器在后台打开对应平台的归档页，由它领取任务。
-                    if (FindBrowser(settings.Browser) == null)
+                    if (desktop.FindBrowser(settings.Browser) == null)
                     {
                         SetBotStatus(source + " 收到的链接需要浏览器抓全文，但没有找到所选的浏览器，请在「打开平台」里选择一个已安装的浏览器。", ErrorColor);
                         break;
@@ -247,7 +243,7 @@ namespace EdgeObsidian
                     break;
                 case "login":
                     // 确保所选浏览器在后台运行，由浏览器工作进程领取登录请求。
-                    if (FindBrowser(settings.Browser) == null)
+                    if (desktop.FindBrowser(settings.Browser) == null)
                     {
                         SetBotStatus(source + " 要帮你登录" + text("name") + "，但没有找到所选的浏览器，请在「打开平台」里选择一个已安装的浏览器。", ErrorColor);
                         break;
@@ -283,7 +279,7 @@ namespace EdgeObsidian
         private long lastLength = -1;
         private DateTime lastWrite;
 
-        internal ChatLogDialog(string file)
+        internal ChatLogDialog(string file, Action<string> openLog)
         {
             this.file = file;
             Text = "机器人对话记录";
@@ -301,7 +297,7 @@ namespace EdgeObsidian
             var folder = new Button { Text = "打开记录文件", Size = new Size(110, 28) };
             folder.Click += delegate
             {
-                try { if (File.Exists(file)) Process.Start("notepad.exe", "\"" + file + "\""); } catch (Exception) { /* 打不开就算了 */ }
+                try { if (File.Exists(file)) openLog(file); } catch (Exception) { /* 打不开就算了 */ }
             };
             bar.Controls.Add(close);
             bar.Controls.Add(folder);
@@ -353,7 +349,7 @@ namespace EdgeObsidian
         internal event Action<string> PinEntered;
         internal bool Bound { get; set; }
 
-        internal BindDialog()
+        internal BindDialog(Button guide)
         {
             Text = "绑定 ClawBot";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -377,10 +373,12 @@ namespace EdgeObsidian
             pinBox.KeyDown += (sender, args) => { if (args.KeyCode == Keys.Enter) { args.SuppressKeyPress = true; SubmitPin(); } };
             pinPanel.Controls.Add(pinBox);
             pinPanel.Controls.Add(submit);
-            var cancel = new Button { Text = "取消", Location = new Point(250, 460), Size = new Size(90, 28), DialogResult = DialogResult.Cancel };
+            guide.Dock = DockStyle.None;
+            guide.Bounds = new Rectangle(150, 458, 92, 30);
+            var cancel = new Button { Text = "取消", Location = new Point(250, 458), Size = new Size(90, 30), DialogResult = DialogResult.Cancel };
             cancel.Click += delegate { Close(); };
             CancelButton = cancel;
-            Controls.AddRange(new Control[] { intro, picture, status, pinPanel, cancel });
+            Controls.AddRange(new Control[] { intro, picture, status, pinPanel, guide, cancel });
         }
 
         internal void ShowQr(string file)

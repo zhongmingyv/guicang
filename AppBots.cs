@@ -15,17 +15,14 @@ namespace EdgeObsidian
         // 所有收件箱使用本机随机密钥，再按绑定派生。只把密钥传给子进程的标准输入。
         private string InboxKey()
         {
-            var directory = Path.Combine(root, "state", "bots");
-            Directory.CreateDirectory(directory);
-            var file = Path.Combine(directory, "inbox-key.dat");
-            if (!File.Exists(file))
+            const string name = "inbox-key";
+            if (!desktop.Secrets.Exists(name))
             {
                 var key = new byte[32];
                 using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(key);
-                File.WriteAllBytes(file + ".tmp", ProtectedData.Protect(key, null, DataProtectionScope.CurrentUser));
-                File.Move(file + ".tmp", file);
+                desktop.Secrets.Write(name, key, false);
             }
-            return Convert.ToBase64String(ProtectedData.Unprotect(File.ReadAllBytes(file), null, DataProtectionScope.CurrentUser));
+            return Convert.ToBase64String(desktop.Secrets.Read(name));
         }
 
         private static void SetBotButton(Button button, string name, string state)
@@ -64,7 +61,8 @@ namespace EdgeObsidian
 
         private sealed class AppBot
         {
-            internal string Key, Name, File;
+            internal string Key, Name;
+            internal ISecretStore Secrets;
             internal Button Button;
             internal Process Worker;
             internal PairDialog Pairing;
@@ -76,18 +74,13 @@ namespace EdgeObsidian
 
             internal void Save(Credentials credentials)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(File));
                 byte[] data = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(credentials));
-                var encrypted = ProtectedData.Protect(data, Encoding.UTF8.GetBytes(Key), DataProtectionScope.CurrentUser);
-                var temp = File + ".tmp";
-                System.IO.File.WriteAllBytes(temp, encrypted);
-                if (System.IO.File.Exists(File)) System.IO.File.Replace(temp, File, null);
-                else System.IO.File.Move(temp, File);
+                Secrets.Write(Key, data, true);
             }
 
             internal Credentials Read()
             {
-                var data = ProtectedData.Unprotect(System.IO.File.ReadAllBytes(File), Encoding.UTF8.GetBytes(Key), DataProtectionScope.CurrentUser);
+                var data = Secrets.Read(Key);
                 return new JavaScriptSerializer().Deserialize<Credentials>(Encoding.UTF8.GetString(data));
             }
 
@@ -108,16 +101,30 @@ namespace EdgeObsidian
 
         private readonly List<AppBot> appBots = new List<AppBot>();
 
+        // 说明页随安装包提供。只按固定的平台标识打开本地文件，不传入凭据或配对信息。
+        internal Button BindingHelpButton(string key)
+        {
+            var button = Button("如何绑定", false);
+            button.Click += delegate
+            {
+                var file = Path.Combine(desktop.ResourceRoot, "help", key + ".html");
+                if (File.Exists(file)) OpenUrl(file);
+                else MessageBox.Show(button.FindForm(), "找不到绑定说明页，请检查归仓安装目录中的 help 文件夹。",
+                    "如何绑定", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            };
+            return button;
+        }
+
         private Button AddAppBot(string key, string name)
         {
-            var bot = new AppBot { Key = key, Name = name, File = Path.Combine(root, "state", "bots", key + ".dat"),
+            var bot = new AppBot { Key = key, Name = name, Secrets = desktop.Secrets,
                 Button = Button(name, true) };
             SetLogo(bot.Button, key);
             bot.Button.Margin = new Padding(8, 3, 0, 4);
-            bot.ShowState(File.Exists(bot.File) ? "已绑定" : "");
+            bot.ShowState(bot.Secrets.Exists(bot.Key) ? "已绑定" : "");
             bot.Button.Click += delegate
             {
-                if (!File.Exists(bot.File)) { PairBot(bot); return; }
+                if (!bot.Secrets.Exists(bot.Key)) { PairBot(bot); return; }
                 var menu = new ContextMenuStrip();
                 menu.Items.Add("打开保存目录", null, delegate
                 {
@@ -135,7 +142,7 @@ namespace EdgeObsidian
                         "解除" + name + "绑定", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
                     try
                     {
-                        File.Delete(bot.File);
+                        bot.Secrets.Delete(bot.Key);
                         bot.Stop();
                         bot.ShowState("");
                         SetBotStatus("已解除" + name + "绑定。", Muted);
@@ -156,7 +163,7 @@ namespace EdgeObsidian
 
         private void RestoreBot(AppBot bot)
         {
-            if (!File.Exists(bot.File)) return;
+            if (!bot.Secrets.Exists(bot.Key)) return;
             try
             {
                 var credentials = bot.Read();
@@ -173,7 +180,7 @@ namespace EdgeObsidian
         private void PairBot(AppBot bot)
         {
             if (!Directory.Exists(settings.Vault)) { SetBotStatus("请先选择笔记库，再绑定" + bot.Name + "。", ErrorColor); return; }
-            using (var dialog = new PairDialog(bot, OpenUrl))
+            using (var dialog = new PairDialog(bot, OpenUrl, BindingHelpButton(bot.Key)))
             {
                 bot.Pairing = dialog;
                 bool started = false;
@@ -198,12 +205,7 @@ namespace EdgeObsidian
         {
             bot.Stop();
             bot.ShowState("连接中");
-            var process = new Process { EnableRaisingEvents = true, StartInfo = new ProcessStartInfo {
-                FileName = NodeBinary(), Arguments = "\"" + Path.Combine(root, "bot-worker.mjs") + "\" " + bot.Key,
-                WorkingDirectory = root, CreateNoWindow = true, UseShellExecute = false,
-                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
-            } };
+            var process = desktop.CreateWorker("bot-worker.mjs", bot.Key);
             process.OutputDataReceived += (sender, args) =>
             {
                 if (String.IsNullOrEmpty(args.Data)) return;
@@ -286,7 +288,7 @@ namespace EdgeObsidian
             private readonly TextBox code;
             private readonly Timer timer = new Timer { Interval = 600000 };
 
-            internal PairDialog(AppBot bot, Action<string> open)
+            internal PairDialog(AppBot bot, Action<string> open, Button helpButton)
             {
                 bool feishu = bot.Key == "feishu", ding = bot.Key == "dingtalk", wecom = bot.Key == "wecom";
                 Text = "绑定" + bot.Name + "机器人";
@@ -340,13 +342,20 @@ namespace EdgeObsidian
                 var help = MainWindow.Label("仅绑定者可私聊使用。应用凭据由当前 Windows 用户加密保存在本机。", 9F, FontStyle.Regular, Muted);
                 layout.Controls.Add(help, 0, 9);
                 layout.SetColumnSpan(help, 2);
+                var actions = Grid(3, 1);
+                actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
+                actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
+                actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                layout.Controls.Add(actions, 0, 10);
+                layout.SetColumnSpan(actions, 2);
                 var cancel = MainWindow.Button("取消", false);
                 cancel.DialogResult = DialogResult.Cancel;
-                layout.Controls.Add(cancel, 0, 10);
+                actions.Controls.Add(cancel, 0, 0);
+                actions.Controls.Add(helpButton, 1, 0);
                 CancelButton = cancel;
                 var copy = MainWindow.Button("复制配对指令", false);
                 copy.Enabled = false;
-                layout.Controls.Add(copy, 1, 10);
+                actions.Controls.Add(copy, 2, 0);
                 copy.Click += delegate
                 {
                     try { Clipboard.SetText(code.Text); }

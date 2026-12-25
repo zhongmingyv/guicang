@@ -1,3 +1,4 @@
+import { desktop } from './desktop-platform.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -6,8 +7,8 @@ import { promisify } from 'node:util';
 const execute = promisify(execFile);
 
 export async function mergeMp4(state, video, audio, output) {
-  const local = path.join(state, 'media-tools', 'ffmpeg.exe');
-  const binary = await fs.access(local).then(() => local, () => 'ffmpeg.exe');
+  const local = path.join(state, 'media-tools', desktop.ffmpeg);
+  const binary = await fs.access(local).then(() => local, () => desktop.ffmpeg);
   try {
     await execute(binary, ['-nostdin', '-loglevel', 'error', '-n',
       '-protocol_whitelist', 'file,pipe', '-f', 'mp4', '-i', video,

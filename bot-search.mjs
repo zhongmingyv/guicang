@@ -17,13 +17,20 @@ function shorten(value, length) {
 function plainBody(body, props) {
   // 对应 archive.mjs 和 clawbot.mjs 的笔记模板，去掉重复的标题、来源和抓全文前的转发卡片。
   let text = body.replace(/\r\n?/g, '\n').trim();
+  // 补全文会隐藏尾部转发卡片，先单独取出图片正文，避免丢掉卡片之后的识别结果。
+  const images = [];
+  text = text.replace(/^<!-- guicang-ocr:v1:[a-f0-9]{64} -->\n> \[!note\]- 图片 \d+ 识别文字\n((?:> [^\n]*\n)+)<!-- \/guicang-ocr -->$/gm,
+    (_, lines) => {
+      images.push(lines.replace(/^> /gm, '').replace(/\\([\\<>\x60*_\[\]#~!|])/g, '$1').trim());
+      return '';
+    });
   if (props.clip_plugin) text = text.split(/\n---\n+## (?:ClawBot|飞书|钉钉|QQ|企业微信) 收到的消息\n/)[0];
   text = text.replace(/^# [^\n]*(?:\n+|$)/, '')
     .replace(/^收到时间：\d{4}-\d\d-\d\d \d\d:\d\d(?:\n+|$)/, '')
     .replace(/^\[打开原文\]\([^\n]*\)(?:\n+|$)/, '')
     .replace(/^视频 · (?:已保存到本地|仅保留原文链接)(?:\n+|$)/, '')
     .replace(/^图片 · 已保存 \d+ \/ \d+ 张(?:\n+|$)/, '');
-  return text
+  const plain = text
     .replace(/!\[\[[^\]\n]*附件\/[^\]\n]*\]\]/g, '')
     .replace(/!?\[([^\[\]\n]*)\]\(<?(?:\.\.\/)+附件\/[^)\n]*\)/g, (_, label) => label.startsWith('📎') ? label : '')
     .replace(/(?:^|\n)## 附件\s*$/, '')
@@ -33,6 +40,7 @@ function plainBody(body, props) {
     .replace(/\\([\\<>\x60*_\[\]#~!|])/g, '$1')
     .replace(/^\\(\s*[-+]|\s*\d+\.) /gm, '$1 ')
     .replace(/\n{3,}/g, '\n\n').trim();
+  return [plain, ...images].filter(Boolean).join('\n\n');
 }
 
 async function readNote(file, scope) {
@@ -54,9 +62,9 @@ async function readNote(file, scope) {
 }
 
 const normalize = text => text.normalize('NFKC').toLowerCase();
-const pathKey = value => value.replace(/\\/g, '/').replace(/\/+$/, '').toUpperCase();
+export const pathKey = value => value.replace(/\\/g, '/').replace(/\/+$/, '').toUpperCase();
 
-async function searchScope({ Vault, ClawBotSearch }) {
+export async function searchScope({ Vault, ClawBotSearch }) {
   if (typeof Vault !== 'string' || !path.isAbsolute(Vault)) throw new Error('未选择笔记库');
   const vault = await files.realpath(Vault);
   const key = Object.keys(ClawBotSearch ?? {}).find(name => pathKey(name) === pathKey(Vault));

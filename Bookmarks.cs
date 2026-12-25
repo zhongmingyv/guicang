@@ -17,14 +17,14 @@ namespace EdgeObsidian
         }
 
         private static readonly string[][] Browsers = {
-            new[] { "Edge", @"Microsoft\Edge\User Data", "收藏夹栏", "其他收藏夹", "移动设备收藏夹" },
-            new[] { "Chrome", @"Google\Chrome\User Data", "书签栏", "其他书签", "移动设备书签" }
+            new[] { "Edge", "收藏夹栏", "其他收藏夹", "移动设备收藏夹" },
+            new[] { "Chrome", "书签栏", "其他书签", "移动设备书签" }
         };
 
-        internal static string Export(string vault)
+        internal static string Export(string vault, Func<string, string> bookmarkRoot)
         {
             if (!Directory.Exists(vault)) throw new InvalidOperationException("请先选择笔记库目录。");
-            var sources = FindSources();
+            var sources = FindSources(bookmarkRoot);
             if (sources.Count == 0) throw new InvalidOperationException("没有找到 Edge 或 Chrome 的书签文件。");
             var directory = Path.Combine(vault, "浏览器书签");
             Directory.CreateDirectory(directory);
@@ -154,13 +154,12 @@ namespace EdgeObsidian
             return System.Net.WebUtility.HtmlDecode(text).Replace("\r", " ").Replace("\n", " ").Trim();
         }
 
-        private static List<Source> FindSources()
+        private static List<Source> FindSources(Func<string, string> bookmarkRoot)
         {
             var result = new List<Source>();
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             foreach (var browser in Browsers)
             {
-                var root = Path.Combine(local, browser[1]);
+                var root = bookmarkRoot(browser[0]);
                 if (!Directory.Exists(root)) continue;
                 var names = ProfileNames(Path.Combine(root, "Local State"));
                 foreach (var profile in Directory.GetDirectories(root).OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
@@ -220,7 +219,7 @@ namespace EdgeObsidian
             for (int index = 0; index < rootNames.Length; index++)
             {
                 var node = Child(roots, rootNames[index]);
-                if (node != null) count += Folder(node, new List<string> { labels[2 + index] }, body);
+                if (node != null) count += Folder(node, new List<string> { labels[1 + index] }, body);
             }
             var title = source.Browser + " 书签";
             var head = new StringBuilder();

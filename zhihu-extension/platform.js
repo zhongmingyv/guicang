@@ -5,11 +5,11 @@ const site = 'https://www.zhihu.com';
 const home = site + '/collections/mine';
 const maxPages = 300;
 
-async function collect({ status, paused, delay, page }) {
+async function collect({ status, paused, delay, page, startupTab }) {
   const queueTab = await chrome.tabs.getCurrent();
   const { favoritesPage } = await chrome.storage.session.get('favoritesPage');
-  let tab = favoritesPage ? await chrome.tabs.get(favoritesPage.id).catch(() => null) : null;
-  if (!tab?.url?.startsWith(site + '/'))
+  let tab = startupTab || (favoritesPage ? await chrome.tabs.get(favoritesPage.id).catch(() => null) : null);
+  if (!startupTab && !tab?.url?.startsWith(site + '/'))
     tab = await chrome.tabs.create({ url: home, active: false, windowId: queueTab?.windowId });
   const entries = new Map();
   const open = async (url, action, done) => {
@@ -86,7 +86,7 @@ async function collect({ status, paused, delay, page }) {
     return { entries, complete: complete && !paused() };
   } finally {
     const current = await chrome.tabs.get(tab.id).catch(() => null);
-    if (current) await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: current.url } });
+    if (current && !startupTab) await chrome.storage.session.set({ favoritesPage: { id: tab.id, url: current.url } });
   }
 }
 
