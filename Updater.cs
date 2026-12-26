@@ -17,6 +17,8 @@ namespace EdgeObsidian
     // 自动升级：读取固定地址的 update.json，发现更高版本时下载安装包、校验 SHA-256 后静默安装。
     // update.json 格式：{ "version": "1.2.0", "url": "https://echoshorts.win/guicang/guicang-setup-1.2.0.exe",
     //                    "sha256": "…", "size": 12345678, "notes": "更新内容" }
+    // 同目录的 update.json.sig 是发布者用私钥对 update.json 原始字节的 RSA-SHA256 签名（Base64），
+    // 由 publish-site.ps1 调用 tools/sign-update.mjs 生成。验签不过就不升级：官网被人改了也装不上假的安装包。
     internal sealed class UpdateInfo
     {
         public string Version, Url, Sha256, Notes;
@@ -28,6 +30,8 @@ namespace EdgeObsidian
         // 发布新版本时只改这里（release.ps1 从这一行读取版本号）。
         internal const string Current = "1.0.6";
         private const string AllowedPrefix = "https://echoshorts.win/guicang/";
+        // 升级签名公钥（对应私钥只在发布者电脑上，见 tools/sign-update.mjs）。
+        private const string PublicKey = "<RSAKeyValue><Modulus>mwhgiA0jQffIih2AhN5ZsmpRdqXLj8JByUG1rD7KiL5TUJ/998HyG994twc0hUU94c7IDCe3Fj0y4/kQhQms2d4yC274xcxwphznUv8DYZc+eWW/3P+zrr+6smx1N0lv/JBuCB7HNSA3jVsC5IL16w4QK0bHabZwg7exOl72mwN2uuh8jyBnlB6qnzWiqB2glP80PFDdZa5RSgd7Q/CjkskrELrosFdknG3LxPOYQoveDrAKM7TCPMFlNFdcYKVYjMWuYK3M4hNtxEGdpe5121o2mBCXIyI3W0NJSGKvGNHvt+UCe/ezD9tw2ejuZTVkxPegHII4NHb9Dy/wWf3gPdyho+rMueLZWhEkGZqevtSImOmmrQgslJgTgvb2bnl+mlv00Br07fmpbqmITvh795ej8Y0eTsoey8dk5pq8ME87mpFhr0swUyYWuooxflD4qRCmIiQUl9oCAAaWlnHbED3g1MkSD1umJNjpUZwe5noOe1e027frhSsE62znsLon</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
 
         static Updater()
         {
@@ -49,7 +53,11 @@ namespace EdgeObsidian
                 client.Headers[HttpRequestHeader.UserAgent] = "Guicang/" + Current;
                 client.Headers[HttpRequestHeader.CacheControl] = "no-cache";
                 // 加时间参数绕过 CDN 缓存，避免发布后很久才看到新版本。
-                var json = client.DownloadString(updates.Manifest + "?t=" + DateTime.UtcNow.Ticks);
+                var stamp = "?t=" + DateTime.UtcNow.Ticks;
+                var bytes = client.DownloadData(updates.Manifest + stamp);
+                var signature = client.DownloadString(updates.Manifest + ".sig" + stamp);
+                if (!Verify(bytes, signature)) throw new InvalidDataException("升级信息签名无效，已忽略这次升级。");
+                var json = new UTF8Encoding(false).GetString(bytes).TrimStart('\uFEFF');
                 var data = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
                 if (data == null) throw new InvalidDataException("升级信息格式不正确。");
                 var info = new UpdateInfo {
@@ -104,6 +112,21 @@ namespace EdgeObsidian
             if (File.Exists(file)) File.Delete(file);
             File.Move(partial, file);
             return file;
+        }
+
+        internal static bool Verify(byte[] data, string signature)
+        {
+            try
+            {
+                using (var rsa = new RSACryptoServiceProvider())
+                {
+                    rsa.PersistKeyInCsp = false;
+                    rsa.FromXmlString(PublicKey);
+                    return rsa.VerifyData(data, CryptoConfig.MapNameToOID("SHA256"), Convert.FromBase64String((signature ?? "").Trim()));
+                }
+            }
+            catch (FormatException) { return false; }
+            catch (CryptographicException) { return false; }
         }
 
         private static string Hash(string file)

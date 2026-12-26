@@ -16,13 +16,13 @@ swift test --package-path macos
 bash macos/scripts/build.sh
 ```
 
-成功后得到 `dist/Guicang-macOS-arm64-test.dmg`。应用包中含 Node.js、生产依赖、各平台扩展和 Vision OCR 助手。构建会在临时目录启动打包后的后台进程，并验证应用签名和磁盘映像。单独执行 `swift run` 缺少应用包资源，不能完成端到端测试。
+成功后得到 `dist/guicang-mac-版本号.dmg`，版本号取自 `Updater.cs`。应用包中含 Node.js、生产依赖、各平台扩展和 Vision OCR 助手。构建会在临时目录启动打包后的后台进程，并验证应用签名和磁盘映像。单独执行 `swift run` 缺少应用包资源，不能完成端到端测试。
 
 ## GitHub Actions
 
 工作流在 `.github/workflows/macos.yml`。将工作流、`macos/` 和相同版本的共用后台源码、依赖清单、图片、帮助页、扩展及测试一起纳入仓库。推送到 main 或 master 时，匹配指定路径的变更会触发构建。也可在默认分支进入 Actions → macOS 内测构建 → Run workflow 手动执行。
 
-工作流在 macos-15 上构建 arm64 版，成功后在该次运行的 Artifacts 中提供 `Guicang-macOS-arm64-test`，保存 7 天。工作流只读仓库，不执行 Windows 发布脚本，不自动发布到官网。构建使用本地临时签名，没有 Developer ID 签名和 Apple 公证。仅供开发验证，下载后 macOS 可能阻止打开。
+工作流在 macos-15 上构建 arm64 版，成功后在该次运行的 Artifacts 中提供 `guicang-mac`，保存 7 天。工作流只读仓库，不自动发布到官网。正式发布走 `.github/workflows/release.yml`，见主 README 的发布说明。构建使用本地临时签名，没有 Developer ID 签名和 Apple 公证。仅供开发验证，下载后 macOS 可能阻止打开。
 
 ## 数据和功能
 
@@ -32,7 +32,8 @@ bash macos/scripts/build.sh
 - 浏览器从 /Applications 或 ~/Applications 定位。优先使用 Google Chrome for Testing，需单独安装。Edge、Firefox 和 QQ 浏览器入口需要分别验证 Mac 版内核及扩展兼容性。书签按钮读取当前用户 Chrome 和 Edge 的常规配置，写到所选库的「浏览器书签」中。分离音视频合并需另行提供 ffmpeg。
 - 搜索继续使用现有关键词检索。绑定前先在设置中添加要保护的文件夹。只有已配对的账号可以通过私聊查询。自动采集、自动 OCR 默认关闭，历史补识别另行确认。
 - macOS 登录项由系统管理。OCR 通过 `Contents/Helpers/ocr-macos` 调用 Vision。助手使用标准流接收图片，不接收笔记库路径，不上传图片。归档和补识别仍调用共用的 `ocr.mjs`。
-- 目前未做 Mac 自动更新、Intel 构建或公开发布。
+- 自动更新：启动 20 秒后和每 24 小时检查官网的 `update-mac.json`，用内置公钥验证 `.sig` 签名，下载 DMG、校验 SHA-256 后替换应用并重新打开（见 `Updater.swift`）。应用所在目录不可写时改为打开下载地址。菜单「检查更新…」可手动检查。
+- 目前未做 Intel 构建，也没有 Developer ID 签名和公证：第一次从浏览器下载的 DMG 需要在「系统设置 → 隐私与安全性」点「仍要打开」，之后的自动更新不受影响。
 
 ## 真机验收顺序
 

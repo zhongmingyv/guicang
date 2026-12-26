@@ -5,9 +5,11 @@ import Darwin
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var desktop = Desktop()
+    lazy var updater = AppUpdater()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         desktop.start()
+        updater.start()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -27,11 +29,17 @@ struct GuicangApp: App {
 
     var body: some Scene {
         Window("归仓", id: "main") {
-            Home(model: delegate.desktop)
+            Home(model: delegate.desktop, updater: delegate.updater)
                 .frame(minWidth: 770, minHeight: 655)
         }
         .defaultSize(width: 820, height: 710)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    show()
+                    delegate.updater.check()
+                }
+            }
             CommandGroup(replacing: .appSettings) {
                 Button("设置…") {
                     show()
@@ -45,6 +53,10 @@ struct GuicangApp: App {
                 let desktop = delegate.desktop
                 if desktop.hasVault { NSWorkspace.shared.open(URL(fileURLWithPath: desktop.prefs.Vault)) }
                 else { show() }
+            }
+            Button("检查更新…") {
+                show()
+                delegate.updater.check()
             }
             Divider()
             Button("退出归仓") { NSApp.terminate(nil) }.keyboardShortcut("q")
@@ -88,6 +100,7 @@ private struct TileStyle: ButtonStyle {
 @MainActor
 struct Home: View {
     @ObservedObject var model: Desktop
+    @ObservedObject var updater: AppUpdater
 
     var body: some View {
         VStack(spacing: 0) {
@@ -132,6 +145,11 @@ struct Home: View {
                 else { Image(systemName: "info.circle").foregroundColor(.secondary) }
                 Text(model.status).font(.callout).lineLimit(2).textSelection(.enabled)
                 Spacer()
+                if updater.available != nil && !updater.working {
+                    Button(updater.message) { updater.install() }.buttonStyle(.borderedProminent)
+                } else if !updater.message.isEmpty {
+                    Text(updater.message).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                }
                 Button("对话记录") { model.showLog() }.buttonStyle(.link)
             }.padding(.horizontal, 24).frame(minHeight: 46)
         }

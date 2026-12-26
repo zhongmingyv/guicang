@@ -1,0 +1,124 @@
+# 发布：推送 v1.2.3 这样的标签时，在 Windows 和 Mac 构建机上打包，创建 GitHub Release（安装包 + SHA256SUMS）。
+# 这里不接触官网，也没有任何写官网的密钥：签名升级信息并发布到官网，由发布者在自己电脑上运行
+# publish-site.ps1 完成（签名私钥只在发布者电脑上）。
+# 标签说明（git tag -a v1.2.3 -m "更新内容"）会作为 Release 说明和升级提示里的更新内容。
+# 第三方 Action 都固定到具体提交，防止标签被人移动后执行别的代码。
+name: 发布
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guicang-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: check
+        name: 标签必须和 Updater.cs 的版本一致
+        run: |
+          version="$(sed -n 's/.*const string Current = "\([0-9][0-9.]*\)".*/\1/p' Updater.cs)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::标签 $GITHUB_REF_NAME 和 Updater.cs 里的版本 $version 不一致"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.x'
+          cache: npm
+      - name: 安装 Inno Setup 6
+        run: choco install innosetup --no-progress -y
+      - name: 编译 归仓.exe 并打安装包
+        shell: pwsh
+        run: ./release.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows
+          path: dist/guicang-setup-${{ needs.version.outputs.version }}.exe
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  mac:
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.x'
+          cache: npm
+      - name: 安装锁定依赖并验证共享后台
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          node --test tests/*.test.mjs macos/checks/*.test.mjs
+      - name: 编译并测试 SwiftUI 和 Vision
+        run: swift test --package-path macos
+      - name: 生成 DMG
+        run: bash macos/scripts/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mac
+          path: dist/guicang-mac-${{ needs.version.outputs.version }}.dmg
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  release:
+    needs: [version, windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: assets
+          merge-multiple: true
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd assets
+          sha256sum guicang-setup-*.exe guicang-mac-*.dmg > SHA256SUMS
+          cat SHA256SUMS
+          notes="$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME" | sed '/^-----BEGIN/,$d')"
+          [ -n "$notes" ] || notes="归仓 $VERSION"
+          {
+            echo "$notes"
+            echo
+            echo "- Windows：下载 guicang-setup-$VERSION.exe 运行安装。"
+            echo "- Mac（Apple 芯片，macOS 13 或更新）：下载 guicang-mac-$VERSION.dmg，把归仓拖进「应用程序」。第一次打开时如果被系统拦截，到「系统设置 → 隐私与安全性」点「仍要打开」。"
+            echo
+            echo "已安装的归仓会自动提示更新（升级信息由发布者签名）。"
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" guicang-setup-*.exe guicang-mac-*.dmg SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "归仓 $VERSION" --notes-file notes.md --verify-tag

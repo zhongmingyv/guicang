@@ -1,12 +1,7 @@
-﻿# 发布新版本：编译 归仓.exe → 打安装包 → 写 update.json，并复制到官网仓库的 guicang 目录。
-# 用法：先把 Updater.cs 里的 Current 改成新版本号，然后
-#   powershell -ExecutionPolicy Bypass -File .\release.ps1 -Notes "本次更新内容"
-# 完成后到官网仓库提交并推送（GitHub Pages 发布后，已安装的归仓会在 24 小时内提示更新）。
-param(
-    [string]$Notes = '',
-    [string]$Site = (Join-Path $PSScriptRoot '..\echoshorts_page\guicang'),
-    [int]$Keep = 1
-)
+﻿# 打 Windows 安装包：编译 归仓.exe → 安装运行时依赖 → 用 Inno Setup 打出 dist\guicang-setup-版本号.exe。
+# 版本号来自 Updater.cs 里的 Current。GitHub Actions 发布时也调用这个脚本。
+# 用法：powershell -ExecutionPolicy Bypass -File .\release.ps1
+# 发布到官网（签名 update.json）用 publish-site.ps1，不在这里做。
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
@@ -44,25 +39,5 @@ $item = Get-Item $setup
 if ($item.Length -gt 95MB) { throw "安装包 $([math]::Round($item.Length / 1MB)) MB，超过 GitHub 单文件 100 MB 的限制。" }
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
 
-New-Item -ItemType Directory -Force $Site | Out-Null
-# 只保留最近 $Keep 个旧安装包，避免官网仓库越来越大。
-Get-ChildItem $Site -Filter 'guicang-setup-*.exe' | Where-Object Name -ne $name |
-    Sort-Object LastWriteTime -Descending | Select-Object -Skip $Keep | Remove-Item -Force
-Copy-Item $setup (Join-Path $Site $name) -Force
-# 固定名称的最新版，供官网“下载”按钮使用。
-Copy-Item $setup (Join-Path $Site 'guicang-setup.exe') -Force
-
-$manifest = [ordered]@{
-    version = $version
-    url = "https://echoshorts.win/guicang/$name"
-    sha256 = $hash
-    size = $item.Length
-    notes = $Notes
-    published = (Get-Date).ToString('yyyy-MM-dd')
-}
-$json = $manifest | ConvertTo-Json
-[IO.File]::WriteAllText((Join-Path $Site 'update.json'), $json, (New-Object Text.UTF8Encoding $false))
-
 Write-Host "已生成 $name（$([math]::Round($item.Length / 1MB, 1)) MB）"
 Write-Host "SHA-256 $hash"
-Write-Host "已写入 $Site，请到官网仓库提交并推送。"

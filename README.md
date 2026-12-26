@@ -264,7 +264,16 @@ Windows 仍使用 WinForms。桌面层的 `DesktopPlatform.cs` 定义系统服�
 
 ## 安装包与自动升级
 
-发布：先把 `Updater.cs` 里的 `Current` 改成新版本号，再运行 `powershell -ExecutionPolicy Bypass -File .\release.ps1 -Notes "更新内容"`。脚本会编译 归仓.exe、用 Inno Setup 6 打出 `dist\guicang-setup-版本号.exe`（自带 node.exe，不含 Chrome for Testing），并把安装包、固定名称的 `guicang-setup.exe` 和 `update.json` 写到官网仓库的 `guicang` 目录；到官网仓库提交并推送即可发布。
+发布（Windows 和 Mac 一起）：
+
+1. 把 `Updater.cs` 里的 `Current` 改成新版本号（Mac 版打包时也读这里），提交并推送到 GitHub。
+2. 打带说明的标签并推送：`git tag -a v1.2.3 -m "更新内容"`，`git push github v1.2.3`。标签说明会作为 Release 说明和升级提示里的更新内容。
+3. GitHub Actions 的「发布」工作流（`.github/workflows/release.yml`）在 Windows 和 Mac 构建机上分别打出 `guicang-setup-版本号.exe` 和 `guicang-mac-版本号.dmg`，创建 GitHub Release 并附上 `SHA256SUMS`。标签和 `Updater.cs` 版本不一致时直接失败。
+4. 跑完后在本机运行 `powershell -ExecutionPolicy Bypass -File .\publish-site.ps1`：下载 Release 里的安装包并核对校验值，写 `update.json`（Windows）和 `update-mac.json`（Mac），用本机私钥签名生成 `.sig`，提交并推送官网仓库。加 `-NoPush` 只提交不推送。
+
+升级信息签名：私钥只在发布者电脑上（默认 `%USERPROFILE%\.guicang\update-signing-key.pem`，用 `node tools/sign-update.mjs init` 生成，请另外备份），程序里内置对应的公钥。归仓检查更新时同时下载 `.sig` 验签，签名不对就不升级，所以即使官网仓库被人改动，也装不上假的安装包。GitHub Actions 里没有任何写官网的密钥。私钥丢失后，新签的升级信息已安装的归仓不会接受，只能让用户手动下载新版重装。
+
+只想在本机打 Windows 安装包测试时，运行 `powershell -ExecutionPolicy Bypass -File .\release.ps1`，结果在 `dist` 目录，不会写官网。
 
 安装包按用户安装到 `%LocalAppData%\Programs\归仓`，不需要管理员权限。安装版每次启动约 20 秒后检查一次 `https://echoshorts.win/guicang/update.json`，运行中每满 24 小时再查一次；也可以点窗口底部的 **检查更新**。发现新版本时询问是否更新（在托盘里时先弹提示），并且窗口底部会一直显示「发现新版本 x，点击更新」直到更新完成；同意后下载安装包、校验 SHA-256，然后关闭归仓、安装并自动重新打开。`state` 目录（设置、同步记录、浏览器登录状态）不会被升级或卸载删除。开发目录里运行的程序不会自动升级。
 
