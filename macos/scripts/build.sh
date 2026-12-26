@@ -41,10 +41,10 @@ node macos/scripts/stage.mjs "$RUNTIME"
 (cd "$RUNTIME" && npm ci --omit=dev --ignore-scripts --no-bin-links --no-audit --no-fund)
 ln -s ../../Helpers/ocr-macos "$RUNTIME/ocr-macos"
 for tool in "$CONTENTS/Helpers/node" "$CONTENTS/Helpers/ocr-macos"; do
-  lipo -verify_arch arm64 "$tool"
+  lipo "$tool" -verify_arch arm64
   codesign --force --sign - --timestamp=none "$tool"
 done
-lipo -verify_arch arm64 "$CONTENTS/MacOS/Guicang"
+lipo "$CONTENTS/MacOS/Guicang" -verify_arch arm64
 codesign --force --sign - --timestamp=none "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 node macos/scripts/smoke.mjs "$APP"
