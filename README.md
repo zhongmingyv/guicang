@@ -269,3 +269,9 @@ Windows 仍使用 WinForms。桌面层的 `DesktopPlatform.cs` 定义系统服�
 安装包按用户安装到 `%LocalAppData%\Programs\归仓`，不需要管理员权限。安装版每次启动约 20 秒后检查一次 `https://echoshorts.win/guicang/update.json`，运行中每满 24 小时再查一次；也可以点窗口底部的 **检查更新**。发现新版本时询问是否更新（在托盘里时先弹提示），并且窗口底部会一直显示「发现新版本 x，点击更新」直到更新完成；同意后下载安装包、校验 SHA-256，然后关闭归仓、安装并自动重新打开。`state` 目录（设置、同步记录、浏览器登录状态）不会被升级或卸载删除。开发目录里运行的程序不会自动升级。
 
 浏览器启动工具（`edge.mjs`）的出错信息记录在 `state\worker.log`（超过 1 MB 时转存为 `worker.old.log`）；它异常退出时，窗口状态栏会显示最后一条错误。
+
+## 许可证
+
+归仓以 [GNU 通用公共许可证第 3 版（GPL-3.0）](LICENSE) 发布：可以自由使用、修改和再分发，但发布修改后的版本时也必须以 GPL-3.0 开源。
+
+ClawBot 的接口调用参考了 [Tencent/openclaw-weixin](https://github.com/Tencent/openclaw-weixin)（MIT 许可证）。
