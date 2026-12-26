@@ -34,7 +34,8 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "标签 $Tag 不是版本号�
 if (-not (& git tag -l $Tag)) { & git fetch --quiet github "refs/tags/${Tag}:refs/tags/${Tag}" }
 $notes = ((& git tag -l --format='%(contents)' $Tag) -join "`n")
 $notes = ($notes -split '-----BEGIN')[0].Trim()
-if ($notes -eq "归仓 $version") { $notes = '' }
+# 第一行是「归仓 版本号」标题时去掉，升级提示里已经显示版本号。
+$notes = ($notes -replace "^归仓 $([regex]::Escape($version))\s*", '').Trim()
 
 $work = Join-Path ([IO.Path]::GetTempPath()) ('guicang-publish-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $work | Out-Null
@@ -59,7 +60,7 @@ try {
     # 只保留最近 $Keep 个旧安装包，避免官网仓库越来越大。
     foreach ($pattern in 'guicang-setup-*.exe', 'guicang-mac-*.dmg') {
         Get-ChildItem $Site -Filter $pattern | Where-Object { $_.Name -notin @($exe.Name, $dmg.Name) -and $_.Name -notmatch '^guicang-(setup|mac)\.' } |
-            Sort-Object LastWriteTime -Descending | Select-Object -Skip $Keep | Remove-Item -Force
+            Sort-Object { [version]($_.BaseName -replace '^guicang-(setup|mac)-', '') } -Descending | Select-Object -Skip $Keep | Remove-Item -Force
     }
     Copy-Item $exe.File (Join-Path $Site $exe.Name) -Force
     Copy-Item $exe.File (Join-Path $Site 'guicang-setup.exe') -Force   # 官网「下载」按钮用的固定名称
@@ -81,7 +82,8 @@ try {
     }
     foreach ($name in $manifests.Keys) {
         $file = Join-Path $Site $name
-        [IO.File]::WriteAllText($file, ($manifests[$name] | ConvertTo-Json), $utf8)
+        # 只用 LF 换行：Git 的 autocrlf 会把 CRLF 改成 LF，官网上的文件就和签名对不上了。
+        [IO.File]::WriteAllText($file, (($manifests[$name] | ConvertTo-Json) -replace "`r`n", "`n") + "`n", $utf8)
         & node tools/sign-update.mjs sign $file
         if ($LASTEXITCODE -ne 0) { throw "$name 签名失败。" }
     }
@@ -93,6 +95,22 @@ $siteRepo = (Resolve-Path (Join-Path $Site '..')).Path
 & git -C $siteRepo add -A -- (Split-Path $Site -Leaf)
 & git -C $siteRepo commit -m "发布归仓 $version"
 if ($LASTEXITCODE -ne 0) { throw '官网仓库提交失败（可能没有变化）。' }
+# 用提交进仓库的字节再验一次签名，确保官网上提供的文件和签名一致。
+$leaf = Split-Path $Site -Leaf
+foreach ($name in 'update.json', 'update-mac.json') {
+    $check = Join-Path ([IO.Path]::GetTempPath()) ('guicang-check-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $check | Out-Null
+    try {
+        foreach ($part in $name, "$name.sig") {
+            $p = Start-Process git -ArgumentList '-C', "`"$siteRepo`"", 'show', "HEAD:$leaf/$part" -RedirectStandardOutput (Join-Path $check $part) -NoNewWindow -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "读取已提交的 $part 失败。" }
+        }
+        & node tools/sign-update.mjs verify (Join-Path $check $name)
+        if ($LASTEXITCODE -ne 0) { throw "已提交的 $name 和签名不一致，没有推送。请运行 git -C `"$siteRepo`" reset --hard HEAD~1 后重试。" }
+    } finally {
+        Remove-Item -Recurse -Force $check -ErrorAction SilentlyContinue
+    }
+}
 if ($NoPush) {
     Write-Host "已提交到官网仓库 $siteRepo，未推送。确认后运行 git -C `"$siteRepo`" push。"
 } else {
