@@ -28,7 +28,7 @@ namespace EdgeObsidian
     internal static class Updater
     {
         // 发布新版本时只改这里（release.ps1 从这一行读取版本号）。
-        internal const string Current = "1.0.6";
+        internal const string Current = "1.0.7";
         private const string AllowedPrefix = "https://echoshorts.win/guicang/";
         // 升级签名公钥（对应私钥只在发布者电脑上，见 tools/sign-update.mjs）。
         private const string PublicKey = "<RSAKeyValue><Modulus>mwhgiA0jQffIih2AhN5ZsmpRdqXLj8JByUG1rD7KiL5TUJ/998HyG994twc0hUU94c7IDCe3Fj0y4/kQhQms2d4yC274xcxwphznUv8DYZc+eWW/3P+zrr+6smx1N0lv/JBuCB7HNSA3jVsC5IL16w4QK0bHabZwg7exOl72mwN2uuh8jyBnlB6qnzWiqB2glP80PFDdZa5RSgd7Q/CjkskrELrosFdknG3LxPOYQoveDrAKM7TCPMFlNFdcYKVYjMWuYK3M4hNtxEGdpe5121o2mBCXIyI3W0NJSGKvGNHvt+UCe/ezD9tw2ejuZTVkxPegHII4NHb9Dy/wWf3gPdyho+rMueLZWhEkGZqevtSImOmmrQgslJgTgvb2bnl+mlv00Br07fmpbqmITvh795ej8Y0eTsoey8dk5pq8ME87mpFhr0swUyYWuooxflD4qRCmIiQUl9oCAAaWlnHbED3g1MkSD1umJNjpUZwe5noOe1e027frhSsE62znsLon</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
