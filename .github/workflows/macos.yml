@@ -1,3 +1,4 @@
+# Mac 内测版：推送相关改动或手动运行时，在 GitHub 的 macOS 构建机上编译 arm64 DMG。
 name: macOS 内测构建
 on:
   workflow_dispatch:
